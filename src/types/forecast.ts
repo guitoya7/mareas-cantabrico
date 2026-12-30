@@ -1,0 +1,161 @@
+export type SpotId =
+  | 'luarca'
+  | 'navia-frejulfe'
+  | 'tapia'
+  | 'ria-eo-castropol'
+  | 'ribadeo-catedrais'
+  | 'foz'
+  | 'burela'
+  | 'viveiro-covas';
+
+export interface Spot {
+  id: SpotId;
+  name: string;
+  region: 'Asturias' | 'Galicia' | 'Asturias / Galicia';
+  lat: number;
+  lon: number;
+  coords: string;
+  orientation: string;
+  /** Compass angle range [minDeg, maxDeg] exposed to open-ocean swell (supports wrapping across 0°/360°) */
+  exposedAngles: [number, number];
+  /** Wave height multiplier when incoming swell falls outside exposedAngles (0.35 - 0.85) */
+  shelterFactor: number;
+  /** Wave exposure multiplier relative to open Cantabrian swell (0.35 - 1.15) */
+  swellExposure: number;
+  /** Wind exposure multiplier (0.65 - 1.15) */
+  windExposure: number;
+  /** Tide phase offset in minutes relative to Ribadeo reference */
+  tideOffsetMin: number;
+  /** Tide amplitude multiplier */
+  tideScale: number;
+  /** Deterministic seed offset per spot */
+  seed: number;
+}
+
+export type PressureTrend = 'up' | 'down' | 'steady';
+export type ReliabilityLevel = 'high' | 'medium' | 'low';
+export type TrafficLight = 'green' | 'amber' | 'red';
+export type ProfileMode = 'pescador' | 'surfista';
+
+export interface ForecastSlot {
+  /** Index from 0 to 127 */
+  index: number;
+  /** Day index from 0 to 15 */
+  dayIndex: number;
+  /** ISO date key YYYY-MM-DD */
+  dateKey: string;
+  /** Hour of day: 0, 3, 6, 9, 12, 15, 18, 21 */
+  hour: number;
+  /** Total hours from start of Day 0 00:00 */
+  hoursFromStart: number;
+  /** True during astronomical night */
+  isNight: boolean;
+  /** Significant wave height in meters */
+  waveHeight: number;
+  /** Wave origin direction in degrees (0=N, 90=E, 180=S, 270=W) */
+  waveDirection: number;
+  /** Primary swell period in seconds */
+  wavePeriod: number;
+  /** Deep-water wave energy flux in kW/m */
+  wavePower: number;
+  /** Mean wind speed in km/h */
+  windSpeed: number;
+  /** Wind gusts in km/h */
+  windGust: number;
+  /** Wind origin direction in degrees */
+  windDirection: number;
+  /** Sea-level atmospheric pressure in hPa */
+  pressure: number;
+  /** 3h barometric tendency */
+  pressureTrend: PressureTrend;
+  /** Interpolated tide height in meters at this exact slot hour */
+  tideHeight: number;
+}
+
+export interface TideExtreme {
+  type: 'high' | 'low';
+  /** Hours from Day 0 00:00 */
+  hoursFromStart: number;
+  /** Formatted HH:MM */
+  timeLabel: string;
+  /** Height in meters */
+  height: number;
+  dayIndex: number;
+}
+
+export interface TideSample {
+  /** Hours from Day 0 00:00 */
+  hoursFromStart: number;
+  /** Tide height in meters */
+  height: number;
+}
+
+export interface ForecastDaySummary {
+  dayIndex: number;
+  dateKey: string;
+  /** Short Spanish label e.g. "Mié 30" */
+  shortLabel: string;
+  /** Weekday e.g. "Mié" */
+  weekday: string;
+  /** Day of month e.g. "30" */
+  dayNum: number;
+  /** Full header label e.g. "Miércoles 30 Dic" */
+  fullLabel: string;
+  maxWave: number;
+  minWave: number;
+  maxWind: number;
+  maxGust: number;
+  avgPeriod: number;
+  maxPower: number;
+  /** Tide coefficient (30 - 110) */
+  tideCoeff: number;
+  reliability: ReliabilityLevel;
+  slots: ForecastSlot[];
+}
+
+export type ForecastDataSource = 'live' | 'cache' | 'offline-cache' | 'fallback';
+
+export interface SpotForecast {
+  spot: Spot;
+  generatedAt: string;
+  /** Unix epoch ms when data was fetched */
+  fetchedAt: number;
+  /** Origin of the currently displayed dataset */
+  source: ForecastDataSource;
+  days: ForecastDaySummary[];
+  slots: ForecastSlot[];
+  tideSamples: TideSample[];
+  tideExtremes: TideExtreme[];
+}
+
+export interface FishermanThresholds {
+  /** Max wave height (m) for Green */
+  maxWaveGood: number;
+  /** Max wave height (m) for Amber (above is Red) */
+  maxWaveCaution: number;
+  /** Max swell period (s) for Green (long groundswell surges rocks) */
+  maxPeriodGood: number;
+  /** Max wind speed (km/h) for Green */
+  maxWindGood: number;
+  /** Max wind speed (km/h) for Amber (above is Red) */
+  maxWindCaution: number;
+}
+
+export interface SurferThresholds {
+  /** Min wave height (m) for Green */
+  minWaveGood: number;
+  /** Max wave height (m) for Green */
+  maxWaveGood: number;
+  /** Min swell period (s) for Green */
+  minPeriodGood: number;
+  /** Max wind speed (km/h) for Green */
+  maxWindGood: number;
+  /** Max wind speed (km/h) before Red */
+  maxWindCaution: number;
+}
+
+export interface UserProfileConfig {
+  activeProfile: ProfileMode;
+  pescador: FishermanThresholds;
+  surfista: SurferThresholds;
+}
