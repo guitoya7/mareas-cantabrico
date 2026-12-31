@@ -1,6 +1,6 @@
 """Modelos Pydantic alineados con el contrato de src/types/forecast.ts."""
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -36,6 +36,9 @@ class Spot(BaseModel):
     tideOffsetMin: int
     tideScale: float
     seed: int
+    aemet_ine: Optional[str] = None
+    aemet_cap_area: Optional[str] = None
+    aemet_coastal_zone: Optional[str] = None
 
 
 class ForecastSlot(BaseModel):
@@ -110,3 +113,4 @@ class SpotForecast(BaseModel):
     sourcesUsed: Optional[list[str]] = None
     serverGeneratedAt: Optional[int] = None
     realtimeBuoy: Optional[RealtimeBuoy] = None
+    coastalAlerts: Optional[list[dict[str, Any]]] = None

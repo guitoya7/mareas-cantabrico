@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from server.connectors.aemet import AemetConnector
 from server.connectors.base import BaseConnector, ConnectorPayload
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.puertos_estado import PuertosEstadoConnector
@@ -136,7 +137,11 @@ class ForecastEngine:
 
     def __init__(self, connectors: Optional[list[BaseConnector]] = None) -> None:
         if connectors is None:
-            connectors = [MeteoGaliciaConnector(), PuertosEstadoConnector()]
+            connectors = [
+                MeteoGaliciaConnector(),
+                AemetConnector(),
+                PuertosEstadoConnector(),
+            ]
         self._connectors: list[BaseConnector] = sorted(
             connectors,
             key=lambda c: c.priority,
@@ -185,14 +190,19 @@ class ForecastEngine:
         En el oleaje (`waveHeight`, `wavePeriod`, `waveDirection`), cuando coinciden
         MeteoGalicia y Puertos del Estado (SIMAR/WANA) en el mismo tramo, se combinan
         mediante media simple de altura/periodo y media circular de dirección.
+        En el viento (`windSpeed`, `windGust`, `windDirection`) de 0-48h, cuando coinciden
+        MeteoGalicia y AEMET, se combinan mediante media simple de velocidad/racha y media
+        circular de dirección.
         """
         merged_slots_by_index: dict[int, dict[str, Any]] = {}
         wave_blend_by_index: dict[int, dict[str, list[float]]] = {}
+        wind_blend_by_index: dict[int, dict[str, list[float]]] = {}
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
         tide_extremes: list[dict[str, Any]] = []
         days_summary: list[dict[str, Any]] = []
         realtime_buoy: Optional[dict[str, Any]] = None
+        coastal_alerts: Optional[list[dict[str, Any]]] = None
 
         for connector, payload in results:
             raw_slots = payload.get("slots") or {}
@@ -213,6 +223,10 @@ class ForecastEngine:
                     slot_index,
                     {"waveHeight": [], "wavePeriod": [], "waveDirection": []},
                 )
+                wind_bucket = wind_blend_by_index.setdefault(
+                    slot_index,
+                    {"windSpeed": [], "windGust": [], "windDirection": []},
+                )
 
                 for key, value in slot_data.items():
                     if value is None:
@@ -227,12 +241,34 @@ class ForecastEngine:
                             contributed = True
                             if key not in target:
                                 target[key] = fval
+                    elif (
+                        key in ("windSpeed", "windGust", "windDirection")
+                        and connector.name in ("meteogalicia", "aemet")
+                    ):
+                        try:
+                            fval = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(fval):
+                            wind_bucket[key].append(fval)
+                            contributed = True
+                            if key not in target:
+                                target[key] = fval
                     elif key not in target:
                         target[key] = value
                         contributed = True
 
             if realtime_buoy is None and isinstance(payload.get("realtimeBuoy"), dict):
                 realtime_buoy = payload["realtimeBuoy"]
+                contributed = True
+
+            if isinstance(payload.get("coastalAlerts"), list):
+                if coastal_alerts is None:
+                    coastal_alerts = []
+                coastal_alerts.extend(payload["coastalAlerts"])
+                contributed = True
+
+            if isinstance(payload.get("coastalObs"), dict):
                 contributed = True
 
             if not tide_samples and payload.get("tideSamples"):
@@ -254,7 +290,7 @@ class ForecastEngine:
             if contributed and source_label not in sources_used:
                 sources_used.append(source_label)
 
-        if not merged_slots_by_index and realtime_buoy is None:
+        if not merged_slots_by_index and realtime_buoy is None and coastal_alerts is None:
             return None
 
         # Aplicar combinación de oleaje (media simple altura/periodo, media circular dirección)
@@ -268,6 +304,18 @@ class ForecastEngine:
                 target["wavePeriod"] = round(sum(bucket["wavePeriod"]) / len(bucket["wavePeriod"]), 1)
             if len(bucket["waveDirection"]) > 1:
                 target["waveDirection"] = circular_mean_degrees(bucket["waveDirection"])
+
+        # Aplicar combinación de viento/rachas 0-48h (media simple velocidad/racha, media circular dirección)
+        for idx, bucket in wind_blend_by_index.items():
+            target = merged_slots_by_index.get(idx)
+            if target is None:
+                continue
+            if len(bucket["windSpeed"]) > 1:
+                target["windSpeed"] = round(sum(bucket["windSpeed"]) / len(bucket["windSpeed"]), 1)
+            if len(bucket["windGust"]) > 1:
+                target["windGust"] = round(sum(bucket["windGust"]) / len(bucket["windGust"]), 1)
+            if len(bucket["windDirection"]) > 1:
+                target["windDirection"] = circular_mean_degrees(bucket["windDirection"])
 
         # Normalizar y completar campos derivados (wavePower, pressureTrend, isNight, etc.)
         last_wave_height = 0.0
@@ -373,6 +421,7 @@ class ForecastEngine:
                 "sourcesUsed": sources_used,
                 "serverGeneratedAt": generated_at_ms,
                 "realtimeBuoy": realtime_buoy,
+                "coastalAlerts": coastal_alerts,
             }
         )
         return forecast

@@ -20,6 +20,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=-12,
         tideScale=1.0,
         seed=11,
+        aemet_ine="33074",
+        aemet_cap_area="63",
+        aemet_coastal_zone="litoral_occidental_asturiano",
     ),
     Spot(
         id="navia-frejulfe",
@@ -36,6 +39,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=-8,
         tideScale=1.01,
         seed=23,
+        aemet_ine="33041",
+        aemet_cap_area="63",
+        aemet_coastal_zone="litoral_occidental_asturiano",
     ),
     Spot(
         id="tapia",
@@ -52,6 +58,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=-3,
         tideScale=1.02,
         seed=37,
+        aemet_ine="33070",
+        aemet_cap_area="63",
+        aemet_coastal_zone="litoral_occidental_asturiano",
     ),
     Spot(
         id="ria-eo-castropol",
@@ -68,6 +77,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=4,
         tideScale=1.04,
         seed=53,
+        aemet_ine="33017",
+        aemet_cap_area="63",
+        aemet_coastal_zone="litoral_occidental_asturiano",
     ),
     Spot(
         id="ribadeo-catedrais",
@@ -84,6 +96,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=0,
         tideScale=1.02,
         seed=67,
+        aemet_ine="27051",
+        aemet_cap_area="71",
+        aemet_coastal_zone="a_marina_lugo",
     ),
     Spot(
         id="foz",
@@ -100,6 +115,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=5,
         tideScale=1.01,
         seed=79,
+        aemet_ine="27019",
+        aemet_cap_area="71",
+        aemet_coastal_zone="a_marina_lugo",
     ),
     Spot(
         id="burela",
@@ -116,6 +134,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=9,
         tideScale=0.99,
         seed=97,
+        aemet_ine="27902",
+        aemet_cap_area="71",
+        aemet_coastal_zone="a_marina_lugo",
     ),
     Spot(
         id="viveiro-covas",
@@ -132,6 +153,9 @@ SPOTS: list[Spot] = [
         tideOffsetMin=14,
         tideScale=0.98,
         seed=113,
+        aemet_ine="27066",
+        aemet_cap_area="71",
+        aemet_coastal_zone="a_marina_lugo",
     ),
 ]
 
