@@ -16,10 +16,18 @@ const FORECAST_API_URL = 'https://api.open-meteo.com/v1/forecast';
 const CACHE_KEY_PREFIX = 'cantabrico_mar_forecast_cache_v1_';
 export const CACHE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const FETCH_TIMEOUT_MS = 12_000;
+const SELF_HOSTED_TIMEOUT_MS = 3_000;
 
 const TOTAL_DAYS = 16;
 const SLOTS_PER_DAY = 8;
 const HOURS_PER_SLOT = 3;
+
+function getSelfHostedApiBaseUrl(): string | null {
+  const raw = import.meta.env.VITE_FORECAST_API_URL;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 const WEEKDAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 const WEEKDAYS_FULL = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -439,10 +447,162 @@ function transformOpenMeteoToSpotForecast(
     }),
     fetchedAt,
     source: 'live',
+    provider: 'open-meteo',
     days,
     slots,
     tideSamples: tideSeries.samples,
     tideExtremes: tideSeries.extremes,
+  };
+}
+
+function formatGeneratedAtLabel(rawGeneratedAt: unknown, fallbackEpochMs: number): string {
+  if (typeof rawGeneratedAt === 'string') {
+    const trimmed = rawGeneratedAt.trim();
+    if (/^\d{2}:\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+  }
+  return new Date(fallbackEpochMs).toLocaleTimeString('es-ES', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function isValidSelfHostedSlot(slot: unknown): slot is ForecastSlot {
+  if (!slot || typeof slot !== 'object') return false;
+  const candidate = slot as Record<string, unknown>;
+  return (
+    typeof candidate.dateKey === 'string' &&
+    candidate.dateKey.length >= 10 &&
+    isValidNum(candidate.hour as number) &&
+    isValidNum(candidate.hoursFromStart as number) &&
+    isValidNum(candidate.waveHeight as number) &&
+    isValidNum(candidate.wavePeriod as number) &&
+    isValidNum(candidate.windSpeed as number) &&
+    isValidNum(candidate.pressure as number)
+  );
+}
+
+function buildDaysFromSlots(
+  slots: ForecastSlot[],
+  startDate: Date,
+  tideSamples: SpotForecast['tideSamples']
+): ForecastDaySummary[] {
+  const days: ForecastDaySummary[] = [];
+  const totalDays = Math.max(1, Math.ceil(slots.length / SLOTS_PER_DAY));
+
+  for (let dayIndex = 0; dayIndex < totalDays; dayIndex++) {
+    const daySlots = slots.slice(dayIndex * SLOTS_PER_DAY, (dayIndex + 1) * SLOTS_PER_DAY);
+    if (daySlots.length === 0) continue;
+
+    const dayDate = new Date(startDate);
+    dayDate.setDate(startDate.getDate() + dayIndex);
+    const weekday = WEEKDAYS_SHORT[dayDate.getDay()];
+    const weekdayFull = WEEKDAYS_FULL[dayDate.getDay()];
+    const dayNum = dayDate.getDate();
+    const monthShort = MONTHS_SHORT[dayDate.getMonth()];
+
+    const maxWave = Math.max(...daySlots.map((s) => s.waveHeight));
+    const minWave = Math.min(...daySlots.map((s) => s.waveHeight));
+    const maxWind = Math.max(...daySlots.map((s) => s.windSpeed));
+    const maxGust = Math.max(...daySlots.map((s) => s.windGust));
+    const maxPower = Math.max(...daySlots.map((s) => s.wavePower));
+    const avgPeriod = Math.round(daySlots.reduce((acc, s) => acc + s.wavePeriod, 0) / daySlots.length);
+
+    const dayTides = tideSamples
+      .filter((t) => t.hoursFromStart >= dayIndex * 24 && t.hoursFromStart < (dayIndex + 1) * 24)
+      .map((t) => t.height);
+    const tideRange = dayTides.length ? Math.max(...dayTides) - Math.min(...dayTides) : 2.8;
+    const tideCoeff = Math.round(clamp((tideRange / 4.15) * 100, 34, 108));
+
+    const reliability: ReliabilityLevel = dayIndex <= 2 ? 'high' : dayIndex <= 6 ? 'medium' : 'low';
+
+    days.push({
+      dayIndex,
+      dateKey: daySlots[0].dateKey,
+      shortLabel: `${weekday} ${dayNum}`,
+      weekday,
+      dayNum,
+      fullLabel: `${weekdayFull} ${dayNum} ${monthShort}`,
+      maxWave,
+      minWave,
+      maxWind,
+      maxGust,
+      avgPeriod,
+      maxPower,
+      tideCoeff,
+      reliability,
+      slots: daySlots,
+    });
+  }
+
+  return days;
+}
+
+/**
+ * Validates and normalizes a response from the self-hosted backend, completing
+ * tide data with local `tideService` when omitted by the server.
+ */
+function normalizeSelfHostedForecast(
+  spot: Spot,
+  payload: Partial<SpotForecast> | null | undefined,
+  tideService: TideService,
+  fetchedAt: number
+): SpotForecast | null {
+  if (!payload || !Array.isArray(payload.slots) || payload.slots.length === 0) {
+    return null;
+  }
+  if (!payload.slots.every(isValidSelfHostedSlot)) {
+    return null;
+  }
+
+  const startDate = parseLocalDateKey(payload.slots[0].dateKey);
+  const totalDays = Math.max(1, Math.ceil(payload.slots.length / SLOTS_PER_DAY));
+
+  const hasTideSamples = Array.isArray(payload.tideSamples) && payload.tideSamples.length > 0;
+  const hasTideExtremes = Array.isArray(payload.tideExtremes) && payload.tideExtremes.length > 0;
+  const missingSlotTide = payload.slots.some((slot) => !isValidNum(slot.tideHeight));
+
+  const fallbackTides =
+    !hasTideSamples || !hasTideExtremes || missingSlotTide
+      ? tideService.getTidesForSpot(spot, startDate, totalDays)
+      : null;
+
+  const slots: ForecastSlot[] = payload.slots.map((slot, idx) => ({
+    ...slot,
+    index: isValidNum(slot.index) ? slot.index : idx,
+    tideHeight: isValidNum(slot.tideHeight)
+      ? slot.tideHeight
+      : fallbackTides!.evaluateAtHour(slot.hoursFromStart),
+  }));
+
+  const tideSamples = hasTideSamples ? payload.tideSamples! : fallbackTides!.samples;
+  const tideExtremes = hasTideExtremes ? payload.tideExtremes! : fallbackTides!.extremes;
+  const days =
+    Array.isArray(payload.days) && payload.days.length > 0
+      ? payload.days
+      : buildDaysFromSlots(slots, startDate, tideSamples);
+
+  const sourcesUsed = Array.isArray(payload.sourcesUsed)
+    ? payload.sourcesUsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : undefined;
+
+  return {
+    spot,
+    generatedAt: formatGeneratedAtLabel(payload.generatedAt, fetchedAt),
+    fetchedAt,
+    source: 'live',
+    provider: 'self-hosted',
+    sourcesUsed,
+    days,
+    slots,
+    tideSamples,
+    tideExtremes,
   };
 }
 
@@ -454,9 +614,10 @@ export interface FetchForecastOptions {
 /**
  * Offline-first forecast loader for a coastal spot:
  * 1. Returns fresh localStorage cache (< 3h TTL) immediately unless `forceRefresh` is true.
- * 2. Fetches Open-Meteo Marine + Forecast (ECMWF + GFS) in parallel.
- * 3. On offline / network error, seamlessly returns stale cache if present,
- *    or local fallback model so the PWA never breaks.
+ * 2. If `VITE_FORECAST_API_URL` is configured, queries the self-hosted server with a strict 3s timeout.
+ * 3. On self-hosted failure/timeout/503, silently falls back to Open-Meteo Marine + Forecast (ECMWF + GFS).
+ * 4. On offline / network error, seamlessly returns stale cache if present,
+ *    or local fallback model (`provider: 'mock'`) so the PWA never breaks.
  */
 export async function fetchSpotForecast(
   spotId: SpotId,
@@ -466,6 +627,7 @@ export async function fetchSpotForecast(
   const spot = SPOTS.find((s) => s.id === spotId) ?? SPOTS[0];
   const cached = getCachedForecast(spot.id);
 
+  // 1. Fresh localStorage cache (< 3h)
   if (!forceRefresh && cached && isCacheFresh(cached)) {
     return {
       ...cached.forecast,
@@ -475,7 +637,7 @@ export async function fetchSpotForecast(
     };
   }
 
-  // If browser explicitly reports offline, short-circuit to cache immediately
+  // If browser explicitly reports offline, short-circuit to cache/mock immediately
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     if (cached) {
       return {
@@ -485,9 +647,28 @@ export async function fetchSpotForecast(
         source: 'offline-cache',
       };
     }
-    return getMockForecast(spot.id);
+    return { ...getMockForecast(spot.id), provider: 'mock' };
   }
 
+  // 2 & 3. Self-hosted backend (strict 3s timeout, silent fallback to Open-Meteo)
+  const selfHostedBaseUrl = getSelfHostedApiBaseUrl();
+  if (selfHostedBaseUrl) {
+    try {
+      const selfHostedData = await fetchJsonWithTimeout<Partial<SpotForecast>>(
+        `${selfHostedBaseUrl}/api/forecast/${encodeURIComponent(spot.id)}`,
+        SELF_HOSTED_TIMEOUT_MS
+      );
+      const normalized = normalizeSelfHostedForecast(spot, selfHostedData, tideService, Date.now());
+      if (normalized) {
+        saveCachedForecast(spot.id, normalized);
+        return normalized;
+      }
+    } catch {
+      // Silent fallback to Open-Meteo when laptop is off, times out (>3s), or returns 503
+    }
+  }
+
+  // 4. Open-Meteo Marine + Forecast (ECMWF + GFS)
   const marineParams = new URLSearchParams({
     latitude: String(spot.lat),
     longitude: String(spot.lon),
@@ -527,6 +708,7 @@ export async function fetchSpotForecast(
     saveCachedForecast(spot.id, forecast);
     return forecast;
   } catch {
+    // 5. Stale cache or local mock fallback
     if (cached) {
       return {
         ...cached.forecast,
@@ -535,7 +717,7 @@ export async function fetchSpotForecast(
         source: 'offline-cache',
       };
     }
-    return getMockForecast(spot.id);
+    return { ...getMockForecast(spot.id), provider: 'mock' };
   }
 }
 

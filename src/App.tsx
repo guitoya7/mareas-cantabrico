@@ -232,7 +232,11 @@ export function App() {
 
   const sourceLabel =
     forecast.source === 'live' || forecast.source === 'cache'
-      ? 'Open-Meteo ECMWF+GFS · 16d'
+      ? forecast.provider === 'self-hosted'
+        ? forecast.sourcesUsed && forecast.sourcesUsed.length > 0
+          ? `Motor propio · ${forecast.sourcesUsed.join(' + ')}`
+          : 'Motor propio · 16d'
+        : 'Open-Meteo ECMWF+GFS · 16d'
       : forecast.source === 'offline-cache'
         ? 'Caché offline · 16d'
         : 'Estimación offline · 16d';

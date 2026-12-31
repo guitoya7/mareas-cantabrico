@@ -114,6 +114,7 @@ export interface ForecastDaySummary {
 }
 
 export type ForecastDataSource = 'live' | 'cache' | 'offline-cache' | 'fallback';
+export type ForecastProvider = 'self-hosted' | 'open-meteo' | 'mock';
 
 export interface SpotForecast {
   spot: Spot;
@@ -122,6 +123,10 @@ export interface SpotForecast {
   fetchedAt: number;
   /** Origin of the currently displayed dataset */
   source: ForecastDataSource;
+  /** Data provider that produced this forecast */
+  provider?: ForecastProvider;
+  /** Active upstream connectors reported by the self-hosted backend */
+  sourcesUsed?: string[];
   days: ForecastDaySummary[];
   slots: ForecastSlot[];
   tideSamples: TideSample[];
