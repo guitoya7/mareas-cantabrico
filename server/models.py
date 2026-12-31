@@ -107,6 +107,8 @@ class ForecastDaySummary(BaseModel):
     maxPower: float
     tideCoeff: int
     reliability: ReliabilityLevel
+    confidenceScore: int | None = None
+    modelSpread: dict[str, Any] | None = None
     slots: list[ForecastSlot]
 
 
@@ -134,4 +136,5 @@ class SpotForecast(BaseModel):
     sourcesUsed: Optional[list[str]] = None
     serverGeneratedAt: Optional[int] = None
     realtimeBuoy: Optional[RealtimeBuoy] = None
+    nowcastApplied: bool | None = None
     coastalAlerts: Optional[list[dict[str, Any]]] = None

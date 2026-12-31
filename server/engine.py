@@ -37,6 +37,16 @@ logger = logging.getLogger("mareas.engine")
 TOTAL_SLOTS = 128  # 16 días * 8 tramos de 3h (índices 0..127)
 SLOT_STEP_HOURS = 3
 
+HORIZON_SHORT_MAX_HOURS = 48.0
+HORIZON_MEDIUM_MAX_HOURS = 120.0
+DEFAULT_CONNECTOR_WEIGHT = 0.5
+
+NOWCAST_WINDOW_HOURS = 12.0
+NOWCAST_MAX_WAVE_BIAS_M = 0.8
+NOWCAST_MAX_PERIOD_BIAS_S = 3.0
+NOWCAST_MIN_WAVE_HEIGHT_M = 0.1
+NOWCAST_MIN_WAVE_PERIOD_S = 3.0
+
 GLOBAL_CONNECTORS = frozenset({"ecmwf_opendata", "noaa_gfs"})
 WIND_CONSENSUS_CONNECTORS = frozenset(
     {"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance", "ecmwf_opendata", "noaa_gfs"}
@@ -44,6 +54,43 @@ WIND_CONSENSUS_CONNECTORS = frozenset(
 PRESSURE_CONSENSUS_CONNECTORS = frozenset(
     {"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance", "ecmwf_opendata", "noaa_gfs"}
 )
+# Puertos SIMAR solo aporta viento como fallback (su racha es sintética 1.25x)
+WIND_FALLBACK_ONLY_CONNECTORS = frozenset({"puertos_estado"})
+PRESSURE_FALLBACK_ONLY_CONNECTORS = frozenset({"puertos_estado"})
+
+ENSEMBLE_WEIGHTS_BY_HORIZON: dict[str, dict[str, float]] = {
+    "short": {  # 0–48 h (corto plazo)
+        "meteogalicia": 1.0,
+        "aemet": 1.0,
+        "copernicus_ibi": 1.0,
+        "meteofrance": 1.0,
+        "puertos_estado": 1.0,
+        "dwd_icon_eu": 0.6,
+        "ecmwf_opendata": 0.2,
+        "noaa_gfs": 0.15,
+    },
+    "medium": {  # 48–120 h (medio plazo)
+        "dwd_icon_eu": 1.0,
+        "ecmwf_opendata": 1.0,
+        "copernicus_ibi": 1.0,
+        "meteofrance": 1.0,
+        "meteogalicia": 0.75,
+        "puertos_estado": 0.7,
+        "aemet": 0.6,
+        "noaa_gfs": 0.35,
+    },
+    "long": {  # 120–384 h (días 6–16)
+        "ecmwf_opendata": 0.75,
+        "noaa_gfs": 0.25,
+        "dwd_icon_eu": 0.4,
+        "meteofrance": 0.4,
+        "copernicus_ibi": 0.4,
+        "meteogalicia": 0.3,
+        "puertos_estado": 0.3,
+        "aemet": 0.3,
+    },
+}
+
 _SLOT_META_KEYS = frozenset({"index", "dayIndex", "dateKey", "hour", "hoursFromStart", "isNight"})
 _BLENDED_METRIC_KEYS = frozenset(
     {"waveHeight", "wavePeriod", "waveDirection", "windSpeed", "windGust", "windDirection", "pressure"}
@@ -58,20 +105,78 @@ _SUNRISE_BY_MONTH = [8.9, 8.4, 7.6, 7.7, 7.1, 6.8, 7.0, 7.5, 8.1, 8.6, 8.2, 8.8]
 _SUNSET_BY_MONTH = [18.3, 19.0, 19.6, 21.2, 21.8, 22.2, 22.1, 21.5, 20.6, 19.7, 18.1, 18.0]
 
 
+def get_horizon_band(hours_from_start: float) -> str:
+    """Clasifica el horizonte temporal en corto (0-48h), medio (48-120h) o largo (>120h)."""
+    if hours_from_start <= HORIZON_SHORT_MAX_HOURS:
+        return "short"
+    if hours_from_start <= HORIZON_MEDIUM_MAX_HOURS:
+        return "medium"
+    return "long"
+
+
+def get_connector_weight(connector_name: str, hours_from_start: float) -> float:
+    """Devuelve el peso relativo base de un conector según el horizonte temporal."""
+    band = get_horizon_band(hours_from_start)
+    return float(ENSEMBLE_WEIGHTS_BY_HORIZON[band].get(connector_name, DEFAULT_CONNECTOR_WEIGHT))
+
+
+def weighted_average(values: list[float], weights: list[float]) -> Optional[float]:
+    """Calcula una media ponderada con normalización dinámica y guarda contra división por cero."""
+    if len(values) != len(weights):
+        raise ValueError("values and weights must have the same length")
+    valid: list[tuple[float, float]] = [
+        (v, w)
+        for v, w in zip(values, weights)
+        if math.isfinite(v) and math.isfinite(w) and w > 0.0
+    ]
+    if not valid:
+        finite_vals = [v for v in values if math.isfinite(v)]
+        if not finite_vals:
+            return None
+        return sum(finite_vals) / len(finite_vals)
+    if len(valid) == 1:
+        return valid[0][0]
+    total_weight = sum(w for _, w in valid)
+    if total_weight <= 0.0:
+        return sum(v for v, _ in valid) / len(valid)
+    return sum(v * w for v, w in valid) / total_weight
+
+
 def calculate_wave_power(wave_height_m: float, wave_period_s: float) -> int:
     """Potencia de ola en aguas profundas (kW/m): round(0.49 * H^2 * T)."""
     return max(0, int(round(0.49 * (wave_height_m ** 2) * wave_period_s)))
 
 
-def circular_mean_degrees(angles: list[float]) -> float:
-    """Media circular en grados [0, 360) usando atan2(sum(sin), sum(cos))."""
-    valid = [a for a in angles if math.isfinite(a)]
+def circular_mean_degrees(
+    angles: list[float],
+    weights: Optional[list[float]] = None,
+) -> float:
+    """Media circular ponderada en grados [0, 360) usando atan2(sum(w*sin), sum(w*cos))."""
+    if weights is None:
+        valid = [(a, 1.0) for a in angles if math.isfinite(a)]
+    else:
+        if len(weights) != len(angles):
+            raise ValueError("angles and weights must have the same length")
+        valid = [
+            (a, w)
+            for a, w in zip(angles, weights)
+            if math.isfinite(a) and math.isfinite(w) and w > 0.0
+        ]
+        if not valid:
+            valid = [(a, 1.0) for a in angles if math.isfinite(a)]
     if not valid:
         return 0.0
-    sum_sin = sum(math.sin(math.radians(a)) for a in valid)
-    sum_cos = sum(math.cos(math.radians(a)) for a in valid)
+
+    sum_sin = sum(w * math.sin(math.radians(a)) for a, w in valid)
+    sum_cos = sum(w * math.cos(math.radians(a)) for a, w in valid)
+    if abs(sum_sin) < 1e-12 and abs(sum_cos) < 1e-12:
+        dominant_angle = max(valid, key=lambda pair: pair[1])[0]
+        rounded = round(((dominant_angle % 360.0) + 360.0) % 360.0, 1)
+        return 0.0 if rounded >= 360.0 else rounded
+
     mean_deg = math.degrees(math.atan2(sum_sin, sum_cos))
-    return round(((mean_deg % 360.0) + 360.0) % 360.0, 1)
+    rounded = round(((mean_deg % 360.0) + 360.0) % 360.0, 1)
+    return 0.0 if rounded >= 360.0 else rounded
 
 
 def classify_pressure_trend(current_hpa: float, previous_hpa: float) -> str:
@@ -114,10 +219,138 @@ def _opt_deg_int(value: Any) -> Optional[int]:
     return int(round(((fval % 360.0) + 360.0) % 360.0)) % 360
 
 
+def apply_buoy_nowcasting(
+    slots: list[dict[str, Any]],
+    realtime_buoy: Optional[dict[str, Any]],
+    spot: Spot,
+) -> bool:
+    """Calibra el tramo 0-12h con el sesgo real de boya fresca y decaimiento lineal."""
+    if not slots or not isinstance(realtime_buoy, dict):
+        return False
+    if bool(realtime_buoy.get("isStale", False)):
+        return False
+
+    ref_slot = next((s for s in slots if float(s["hoursFromStart"]) == 0.0), None)
+    if ref_slot is None:
+        candidates = [
+            s for s in slots if 0.0 <= float(s["hoursFromStart"]) < NOWCAST_WINDOW_HOURS
+        ]
+        if not candidates:
+            return False
+        ref_slot = min(candidates, key=lambda s: float(s["hoursFromStart"]))
+
+    buoy_wave = _opt_float(realtime_buoy.get("waveHeight"), 4)
+    buoy_period = _opt_float(realtime_buoy.get("wavePeriod"), 4)
+    model_wave_now = float(ref_slot.get("waveHeight", 0.0))
+    model_period_now = float(ref_slot.get("wavePeriod", 0.0))
+
+    has_wave_buoy = buoy_wave is not None and buoy_wave > 0.0 and model_wave_now > 0.0
+    if has_wave_buoy:
+        raw_wave_bias = max(
+            -NOWCAST_MAX_WAVE_BIAS_M,
+            min(NOWCAST_MAX_WAVE_BIAS_M, buoy_wave - model_wave_now),
+        )
+        wave_bias = raw_wave_bias * float(spot.swellExposure)
+    else:
+        wave_bias = 0.0
+
+    has_period_buoy = buoy_period is not None and buoy_period > 0.0 and model_period_now > 0.0
+    if has_period_buoy:
+        period_bias = max(
+            -NOWCAST_MAX_PERIOD_BIAS_S,
+            min(NOWCAST_MAX_PERIOD_BIAS_S, buoy_period - model_period_now),
+        )
+    else:
+        period_bias = 0.0
+
+    if not has_wave_buoy and not has_period_buoy:
+        return False
+
+    for slot in slots:
+        h = float(slot["hoursFromStart"])
+        if 0.0 <= h < NOWCAST_WINDOW_HOURS:
+            decay = max(0.0, 1.0 - (h / NOWCAST_WINDOW_HOURS))
+            if has_wave_buoy:
+                slot["waveHeight"] = round(
+                    max(NOWCAST_MIN_WAVE_HEIGHT_M, float(slot["waveHeight"]) + wave_bias * decay),
+                    2,
+                )
+            if has_period_buoy:
+                slot["wavePeriod"] = round(
+                    max(NOWCAST_MIN_WAVE_PERIOD_S, float(slot["wavePeriod"]) + period_bias * decay),
+                    1,
+                )
+            slot["wavePower"] = float(
+                calculate_wave_power(float(slot["waveHeight"]), float(slot["wavePeriod"]))
+            )
+
+    return True
+
+
+def compute_day_reliability(
+    day_index: int,
+    wind_spread_kmh: float,
+    wave_spread_m: float,
+    models_count: int,
+    wind_models_count: Optional[int] = None,
+    wave_models_count: Optional[int] = None,
+) -> tuple[int, str]:
+    """Calcula confidenceScore (0-100) y reliability combinando horizonte, modelos y dispersión."""
+    if day_index <= 1:
+        base_score = 95.0
+    elif day_index == 2:
+        base_score = 90.0
+    elif day_index <= 4:
+        base_score = 84.0
+    elif day_index <= 6:
+        base_score = 76.0
+    elif day_index <= 9:
+        base_score = 68.0
+    else:
+        base_score = max(30.0, 50.0 - (day_index - 10) * 3.0)
+
+    if models_count <= 0:
+        return (10, "low")
+
+    wind_penalty = min(55.0, max(0.0, (max(0.0, wind_spread_kmh) - 3.0) * 3.0))
+    wave_penalty = min(55.0, max(0.0, (max(0.0, wave_spread_m) - 0.15) * 40.0))
+
+    eff_wind_models = models_count if wind_models_count is None else wind_models_count
+    eff_wave_models = models_count if wave_models_count is None else wave_models_count
+
+    if models_count == 1:
+        model_penalty = 28.0
+    elif max(eff_wind_models, eff_wave_models) <= 1:
+        model_penalty = 15.0
+    elif models_count == 2:
+        model_penalty = 4.0
+    else:
+        model_penalty = 0.0
+
+    score = int(round(max(5.0, min(100.0, base_score - wind_penalty - wave_penalty - model_penalty))))
+
+    if day_index >= 10:
+        score = min(score, 64)
+    if models_count <= 1:
+        score = min(score, 69)
+    if max(eff_wind_models, eff_wave_models) <= 1:
+        score = min(score, 74)
+
+    if score >= 75:
+        reliability = "high"
+    elif score >= 45:
+        reliability = "medium"
+    else:
+        reliability = "low"
+
+    return (score, reliability)
+
+
 def _build_day_summaries(
     slots: list[dict[str, Any]],
     tide_samples: list[dict[str, Any]],
     tide_extremes: Optional[list[dict[str, Any]]] = None,
+    day_spread_by_day: Optional[dict[int, dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Agrupa los tramos de 3h en resúmenes diarios compatibles con ForecastDaySummary."""
     by_day: dict[int, list[dict[str, Any]]] = {}
@@ -168,8 +401,21 @@ def _build_day_summaries(
         tide_range = (max(day_tides) - min(day_tides)) if day_tides else 2.8
         tide_coeff = int(round(max(34.0, min(108.0, (tide_range / 4.15) * 100.0))))
 
-        # Alta resolución en corto plazo (<= 72h), media hasta 96h
-        reliability = "high" if day_index <= 2 else ("medium" if day_index <= 4 else "low")
+        spread_info = (day_spread_by_day or {}).get(day_index)
+        wind_spread_kmh = round(float(spread_info.get("windSpreadKmh", 0.0)), 1) if spread_info else 0.0
+        wave_spread_m = round(float(spread_info.get("waveSpreadM", 0.0)), 2) if spread_info else 0.0
+        models_count = int(spread_info.get("modelsCount", 1)) if spread_info else 1
+        wind_models_count = spread_info.get("windModelsCount") if spread_info else None
+        wave_models_count = spread_info.get("waveModelsCount") if spread_info else None
+
+        confidence_score, reliability = compute_day_reliability(
+            day_index=day_index,
+            wind_spread_kmh=wind_spread_kmh,
+            wave_spread_m=wave_spread_m,
+            models_count=models_count,
+            wind_models_count=wind_models_count,
+            wave_models_count=wave_models_count,
+        )
 
         days.append(
             {
@@ -187,6 +433,12 @@ def _build_day_summaries(
                 "maxPower": round(max_power, 1),
                 "tideCoeff": tide_coeff,
                 "reliability": reliability,
+                "confidenceScore": confidence_score,
+                "modelSpread": {
+                    "windSpreadKmh": wind_spread_kmh,
+                    "waveSpreadM": wave_spread_m,
+                    "modelsCount": models_count,
+                },
                 "slots": day_slots,
             }
         )
@@ -250,27 +502,25 @@ class ForecastEngine:
         results: list[tuple[BaseConnector, ConnectorPayload]],
         generated_at_ms: int,
     ) -> Optional[SpotForecast]:
-        """Fusiona payloads de múltiples conectores priorizando por horizonte temporal.
+        """Fusiona payloads de múltiples conectores con ensemble ponderado por horizonte temporal.
 
-        Los conectores se evalúan de mayor a menor prioridad (menor `priority` primero).
-        Para cada tramo horario `0..127`, cada conector solo aporta datos si el tramo
-        entra dentro de su `max_horizon_hours` y rellena los campos aún no cubiertos.
-        En el oleaje (`waveHeight`, `wavePeriod`, `waveDirection`), cuando coinciden
-        MeteoGalicia, Puertos del Estado (SIMAR/WANA) y/o Copernicus IBI en el mismo tramo,
-        se combinan mediante media simple de altura/periodo y media circular de dirección.
-        Los campos opcionales de oleaje desglosado y física oceánica (`swell*`,
-        `secondarySwell*`, `windWave*`, `waterTemp`, `current*`) se rellenan desde el
-        conector de mayor prioridad que los aporte.
-        En el viento (`windSpeed`, `windGust`, `windDirection`) y la presión (`pressure`)
-        de 0-120h, cuando coinciden MeteoGalicia, AEMET, DWD ICON-EU y/o Météo-France,
-        se combinan mediante media aritmética para velocidad/racha/presión y media circular
-        para dirección.
+        Los conectores se evalúan de mayor a menor prioridad (menor `priority` primero) para
+        metadatos y campos oceánicos opcionales (`swell*`, `secondarySwell*`, `windWave*`,
+        `waterTemp`, `current*`). Para oleaje, viento/rachas y presión, todos los conectores
+        activos dentro de su horizonte se combinan mediante media ponderada (y media circular
+        ponderada para direcciones) usando pesos normalizados dinámicamente según el tramo:
+        - 0–48 h: mayor peso a modelos locales/alta resolución (MeteoGalicia, AEMET,
+          Copernicus IBI, Météo-France, Puertos SIMAR), medio a DWD ICON-EU, bajo a ECMWF/NOAA.
+        - 48–120 h: mayor peso a DWD ICON-EU, ECMWF Open Data, Copernicus IBI y Météo-France.
+        - 120–384 h: ECMWF Open Data (hasta día 10) + NOAA GFS/Wave (hasta día 16).
+        Posteriormente se aplica calibración nowcasting (0–12 h) con boya real fresca si existe,
+        y se calcula la fiabilidad conjunta (viento + oleaje) por día.
         """
         merged_slots_by_index: dict[int, dict[str, Any]] = {}
-        regional_fields_by_index: dict[int, set[str]] = {}
-        wave_blend_by_index: dict[int, dict[str, list[float]]] = {}
-        wind_blend_by_index: dict[int, dict[str, list[float]]] = {}
-        pressure_blend_by_index: dict[int, list[float]] = {}
+        wave_blend_by_index: dict[int, dict[str, list[tuple[str, float, float]]]] = {}
+        wind_blend_by_index: dict[int, dict[str, list[tuple[str, float, float]]]] = {}
+        pressure_blend_by_index: dict[int, list[tuple[str, float, float]]] = {}
+        fallback_models_by_index: dict[int, set[str]] = {}
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
         tide_extremes: list[dict[str, Any]] = []
@@ -283,7 +533,6 @@ class ForecastEngine:
         for connector, payload in results:
             raw_slots = payload.get("slots") or {}
             horizon_limit = payload.get("horizonHours", connector.max_horizon_hours)
-            is_global = connector.name in GLOBAL_CONNECTORS
             contributed = False
 
             for slot_index in range(TOTAL_SLOTS):
@@ -295,11 +544,19 @@ class ForecastEngine:
                 if not isinstance(slot_data, dict):
                     continue
 
+                raw_hours = slot_data.get("hoursFromStart", hours_from_start)
+                try:
+                    slot_hours = float(raw_hours)
+                except (TypeError, ValueError):
+                    slot_hours = float(hours_from_start)
+                if not math.isfinite(slot_hours):
+                    slot_hours = float(hours_from_start)
+                weight = get_connector_weight(connector.name, slot_hours)
+
                 existing_target = merged_slots_by_index.get(slot_index)
                 target = existing_target if existing_target is not None else {}
-                regional_keys = regional_fields_by_index.get(slot_index, set())
                 pending_meta: dict[str, Any] = {}
-                slot_has_global_metric = False
+                slot_has_metric = False
 
                 blend_bucket = wave_blend_by_index.setdefault(
                     slot_index,
@@ -314,11 +571,9 @@ class ForecastEngine:
                 for key, value in slot_data.items():
                     if value is None:
                         continue
-                    if is_global and key in _SLOT_META_KEYS:
+                    if key in _SLOT_META_KEYS:
                         if key not in target:
                             pending_meta[key] = value
-                        continue
-                    if is_global and key in _BLENDED_METRIC_KEYS and key in regional_keys:
                         continue
 
                     if key in ("waveHeight", "wavePeriod", "waveDirection"):
@@ -327,64 +582,53 @@ class ForecastEngine:
                         except (TypeError, ValueError):
                             continue
                         if math.isfinite(fval):
-                            blend_bucket[key].append(fval)
+                            blend_bucket[key].append((connector.name, fval, weight))
                             contributed = True
-                            if is_global:
-                                slot_has_global_metric = True
-                            else:
-                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
-                            if key not in target:
-                                target[key] = fval
-                    elif (
-                        key in ("windSpeed", "windGust", "windDirection")
-                        and connector.name in WIND_CONSENSUS_CONNECTORS
-                    ):
+                            slot_has_metric = True
+                            target.setdefault(key, fval)
+                    elif key in ("windSpeed", "windGust", "windDirection"):
                         try:
                             fval = float(value)
                         except (TypeError, ValueError):
                             continue
                         if math.isfinite(fval):
-                            wind_bucket[key].append(fval)
-                            contributed = True
-                            if is_global:
-                                slot_has_global_metric = True
+                            if connector.name not in WIND_FALLBACK_ONLY_CONNECTORS:
+                                wind_bucket[key].append((connector.name, fval, weight))
                             else:
-                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
-                            if key not in target:
-                                target[key] = fval
-                    elif key == "pressure" and connector.name in PRESSURE_CONSENSUS_CONNECTORS:
+                                fallback_models_by_index.setdefault(slot_index, set()).add(connector.name)
+                            contributed = True
+                            slot_has_metric = True
+                            target.setdefault(key, fval)
+                    elif key == "pressure":
                         try:
                             fval = float(value)
                         except (TypeError, ValueError):
                             continue
                         if math.isfinite(fval) and 850.0 <= fval <= 1080.0:
-                            pressure_bucket.append(fval)
-                            contributed = True
-                            if is_global:
-                                slot_has_global_metric = True
+                            if connector.name not in PRESSURE_FALLBACK_ONLY_CONNECTORS:
+                                pressure_bucket.append((connector.name, fval, weight))
                             else:
-                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
-                            if key not in target:
-                                target[key] = fval
+                                fallback_models_by_index.setdefault(slot_index, set()).add(connector.name)
+                            contributed = True
+                            slot_has_metric = True
+                            target.setdefault(key, fval)
                     elif key not in target:
                         target[key] = value
-                        if is_global:
-                            slot_has_global_metric = True
-                        else:
-                            contributed = True
-                            if key in _BLENDED_METRIC_KEYS:
-                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
+                        contributed = True
+                        slot_has_metric = True
 
-                if is_global:
-                    if slot_has_global_metric:
-                        for mk, mv in pending_meta.items():
-                            target.setdefault(mk, mv)
-                        merged_slots_by_index[slot_index] = target
-                elif target:
+                if slot_has_metric:
+                    for mk, mv in pending_meta.items():
+                        target.setdefault(mk, mv)
                     merged_slots_by_index[slot_index] = target
 
-            if realtime_buoy is None and isinstance(payload.get("realtimeBuoy"), dict):
-                realtime_buoy = payload["realtimeBuoy"]
+            incoming_buoy = payload.get("realtimeBuoy")
+            if isinstance(incoming_buoy, dict):
+                if realtime_buoy is None or (
+                    bool(realtime_buoy.get("isStale", False))
+                    and not bool(incoming_buoy.get("isStale", False))
+                ):
+                    realtime_buoy = incoming_buoy
                 contributed = True
 
             if isinstance(payload.get("coastalAlerts"), list):
@@ -428,37 +672,61 @@ class ForecastEngine:
         ):
             return None
 
-        # Aplicar combinación de oleaje (media simple altura/periodo, media circular dirección)
+        # Aplicar combinación ponderada de oleaje (media ponderada altura/periodo, media circular dirección)
         for idx, bucket in wave_blend_by_index.items():
             target = merged_slots_by_index.get(idx)
             if target is None:
                 continue
-            if len(bucket["waveHeight"]) > 1:
-                target["waveHeight"] = round(sum(bucket["waveHeight"]) / len(bucket["waveHeight"]), 2)
-            if len(bucket["wavePeriod"]) > 1:
-                target["wavePeriod"] = round(sum(bucket["wavePeriod"]) / len(bucket["wavePeriod"]), 1)
-            if len(bucket["waveDirection"]) > 1:
-                target["waveDirection"] = circular_mean_degrees(bucket["waveDirection"])
+            if bucket["waveHeight"]:
+                vals = [v for _, v, _ in bucket["waveHeight"]]
+                wts = [w for _, _, w in bucket["waveHeight"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["waveHeight"] = round(avg, 2)
+            if bucket["wavePeriod"]:
+                vals = [v for _, v, _ in bucket["wavePeriod"]]
+                wts = [w for _, _, w in bucket["wavePeriod"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["wavePeriod"] = round(avg, 1)
+            if bucket["waveDirection"]:
+                vals = [v for _, v, _ in bucket["waveDirection"]]
+                wts = [w for _, _, w in bucket["waveDirection"]]
+                target["waveDirection"] = circular_mean_degrees(vals, wts)
 
-        # Aplicar combinación de viento/rachas 0-120h (media aritmética velocidad/racha, media circular dirección)
+        # Aplicar combinación ponderada de viento/rachas (media ponderada velocidad/racha, media circular dirección)
         for idx, bucket in wind_blend_by_index.items():
             target = merged_slots_by_index.get(idx)
             if target is None:
                 continue
-            if len(bucket["windSpeed"]) > 1:
-                target["windSpeed"] = round(sum(bucket["windSpeed"]) / len(bucket["windSpeed"]), 1)
-            if len(bucket["windGust"]) > 1:
-                target["windGust"] = round(sum(bucket["windGust"]) / len(bucket["windGust"]), 1)
-            if len(bucket["windDirection"]) > 1:
-                target["windDirection"] = circular_mean_degrees(bucket["windDirection"])
+            if bucket["windSpeed"]:
+                vals = [v for _, v, _ in bucket["windSpeed"]]
+                wts = [w for _, _, w in bucket["windSpeed"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["windSpeed"] = round(avg, 1)
+            if bucket["windGust"]:
+                vals = [v for _, v, _ in bucket["windGust"]]
+                wts = [w for _, _, w in bucket["windGust"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["windGust"] = round(avg, 1)
+            if bucket["windDirection"]:
+                vals = [v for _, v, _ in bucket["windDirection"]]
+                wts = [w for _, _, w in bucket["windDirection"]]
+                target["windDirection"] = circular_mean_degrees(vals, wts)
 
-        # Aplicar combinación de presión 0-120h (media aritmética)
-        for idx, vals in pressure_blend_by_index.items():
+        # Aplicar combinación ponderada de presión
+        for idx, entries in pressure_blend_by_index.items():
             target = merged_slots_by_index.get(idx)
             if target is None:
                 continue
-            if len(vals) > 1:
-                target["pressure"] = round(sum(vals) / len(vals), 1)
+            if entries:
+                vals = [v for _, v, _ in entries]
+                wts = [w for _, _, w in entries]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["pressure"] = round(avg, 1)
 
         # Normalizar y completar campos derivados (wavePower, pressureTrend, isNight, etc.)
         last_wave_height = 0.0
@@ -516,10 +784,12 @@ class ForecastEngine:
             )
             prev_pressure = pressure
 
+            wave_bucket_for_idx = wave_blend_by_index.get(idx)
+            has_blended_wave = bool(wave_bucket_for_idx and wave_bucket_for_idx.get("waveHeight"))
             wave_power = (
-                float(raw["wavePower"])
-                if raw.get("wavePower") is not None
-                else float(calculate_wave_power(wave_height, wave_period))
+                float(calculate_wave_power(wave_height, wave_period))
+                if has_blended_wave or raw.get("wavePower") is None
+                else float(raw["wavePower"])
             )
 
             tide_height = round(float(raw.get("tideHeight", 0.0)), 2)
@@ -583,11 +853,65 @@ class ForecastEngine:
             tide_source = None
             barometric_adjusted = None
 
-        if ordered_slots and (
-            not days_summary
-            or len(days_summary) < len({int(s["dayIndex"]) for s in ordered_slots})
-        ):
-            days_summary = _build_day_summaries(ordered_slots, tide_samples, tide_extremes)
+        # Aplicar calibración nowcasting (0–12 h) con boya real antes de construir resúmenes diarios
+        nowcast_applied = apply_buoy_nowcasting(ordered_slots, realtime_buoy, spot)
+
+        if ordered_slots:
+            day_all_models: dict[int, set[str]] = {}
+            day_wind_models: dict[int, set[str]] = {}
+            day_wave_models: dict[int, set[str]] = {}
+            day_wind_spreads: dict[int, list[float]] = {}
+            day_wave_spreads: dict[int, list[float]] = {}
+
+            for slot in ordered_slots:
+                s_idx = int(slot["index"])
+                d_idx = int(slot["dayIndex"])
+                w_entries = (wave_blend_by_index.get(s_idx) or {}).get("waveHeight") or []
+                v_entries = (wind_blend_by_index.get(s_idx) or {}).get("windSpeed") or []
+                p_entries = pressure_blend_by_index.get(s_idx) or []
+                fb_set = fallback_models_by_index.get(s_idx) or set()
+
+                all_set = day_all_models.setdefault(d_idx, set())
+                wind_set = day_wind_models.setdefault(d_idx, set())
+                wave_set = day_wave_models.setdefault(d_idx, set())
+
+                w_names = [name for name, _, _ in w_entries]
+                v_names = [name for name, _, _ in v_entries]
+                p_names = [name for name, _, _ in p_entries]
+
+                wave_set.update(w_names)
+                wind_set.update(v_names)
+                all_set.update(w_names)
+                all_set.update(v_names)
+                all_set.update(p_names)
+                if fb_set and not v_entries:
+                    all_set.update(fb_set)
+
+                if len(v_entries) >= 2:
+                    v_vals = [val for _, val, _ in v_entries]
+                    day_wind_spreads.setdefault(d_idx, []).append(max(v_vals) - min(v_vals))
+                if len(w_entries) >= 2:
+                    w_vals = [val for _, val, _ in w_entries]
+                    day_wave_spreads.setdefault(d_idx, []).append(max(w_vals) - min(w_vals))
+
+            day_spread_by_day: dict[int, dict[str, Any]] = {}
+            for d_idx in sorted({int(s["dayIndex"]) for s in ordered_slots}):
+                ws_list = day_wind_spreads.get(d_idx) or []
+                wv_list = day_wave_spreads.get(d_idx) or []
+                day_spread_by_day[d_idx] = {
+                    "windSpreadKmh": round(sum(ws_list) / len(ws_list), 1) if ws_list else 0.0,
+                    "waveSpreadM": round(sum(wv_list) / len(wv_list), 2) if wv_list else 0.0,
+                    "modelsCount": len(day_all_models.get(d_idx) or set()),
+                    "windModelsCount": len(day_wind_models.get(d_idx) or set()),
+                    "waveModelsCount": len(day_wave_models.get(d_idx) or set()),
+                }
+
+            days_summary = _build_day_summaries(
+                ordered_slots,
+                tide_samples,
+                tide_extremes,
+                day_spread_by_day=day_spread_by_day,
+            )
 
         generated_iso = datetime.fromtimestamp(
             generated_at_ms / 1000,
@@ -609,6 +933,7 @@ class ForecastEngine:
                 "sourcesUsed": sources_used,
                 "serverGeneratedAt": generated_at_ms,
                 "realtimeBuoy": realtime_buoy,
+                "nowcastApplied": nowcast_applied,
                 "coastalAlerts": coastal_alerts,
             }
         )

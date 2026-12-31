@@ -498,12 +498,12 @@ def test_engine_and_api_consensus_wind_pressure_120h(
             assert "DWD ICON-EU" in data["sourcesUsed"]
             assert "Météo-France" in data["sourcesUsed"]
 
-            # Slot 0: media entre MeteoGalicia (24, 36, 355°, 1018), DWD (36, 54, 5°, 1022), MF (30, 45, 0°, 1020)
+            # Slot 0 (0-48h): media ponderada entre MeteoGalicia (w=1.0: 24, 36, 355°, 1018), DWD (w=0.6: 36, 54, 5°, 1022) y MF (w=1.0: 30, 45, 0°, 1020)
             slot0 = data["slots"][0]
-            assert slot0["windSpeed"] == 30.0
-            assert slot0["windGust"] == 45.0
-            assert slot0["windDirection"] == 0.0
-            assert slot0["pressure"] == 1020.0
+            assert slot0["windSpeed"] == 29.1
+            assert slot0["windGust"] == 43.6
+            assert slot0["windDirection"] == 359.2
+            assert slot0["pressure"] == 1019.7
 
             # Slot 40 (+120h): media entre DWD (36, 54, 5°, 1022) y MF (20, 30, 350°, 1010)
             slot40 = next(s for s in data["slots"] if s["index"] == 40)

@@ -497,17 +497,17 @@ def test_engine_tiered_16_day_merge_no_dilution_and_no_freeze(
     assert "ECMWF Open Data" in data["sourcesUsed"]
     assert "NOAA GFS" in data["sourcesUsed"]
 
-    # Slot 0 (regional) NO debe haberse diluido con ECMWF (5.0 / 40.0) ni NOAA (6.0 / 50.0)
-    assert data["slots"][0]["waveHeight"] == 2.0
-    assert data["slots"][0]["windSpeed"] == 15.0
-    assert data["slots"][0]["pressure"] == 1018.0
+    # Slot 0 (0-48h): ponderado MeteoGalicia (w=1.0) > ECMWF (w=0.2) > NOAA (w=0.15)
+    assert data["slots"][0]["waveHeight"] == 2.89
+    assert data["slots"][0]["windSpeed"] == 22.6
+    assert data["slots"][0]["pressure"] == 1011.5
 
-    # Slot 48 (día 6): mezcla exacta ECMWF + NOAA
+    # Slot 48 (día 6, >120h): ponderado ECMWF (w=0.75) + NOAA (w=0.25)
     s48 = data["slots"][48]
-    assert s48["waveHeight"] == pytest.approx(round(((1.0 + 48 * 0.02) + (2.0 + 48 * 0.02)) / 2, 2))
-    assert s48["windSpeed"] == pytest.approx(round(((10.0 + 48 * 0.2) + (20.0 + 48 * 0.2)) / 2, 1))
-    assert s48["windDirection"] == 0.0  # media circular de 350° y 10°
-    assert s48["pressure"] == 1015.0
+    assert s48["waveHeight"] == pytest.approx(2.21)
+    assert s48["windSpeed"] == pytest.approx(22.1)
+    assert s48["windDirection"] == 355.0  # media circular ponderada (350° w=0.75, 10° w=0.25)
+    assert s48["pressure"] == 1012.5
 
     # Días 11..16 (slots 81..127) cubiertos por NOAA con valores crecientes (sin congelar)
     late_waves = {s["waveHeight"] for s in data["slots"][81:128]}

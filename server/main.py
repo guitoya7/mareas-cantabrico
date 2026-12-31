@@ -10,7 +10,7 @@ from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from server.db import get_cache_stats, init_db, is_db_ready
@@ -106,7 +106,7 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/forecast/{spot_id}")
-async def get_forecast(spot_id: str) -> dict[str, Any]:
+async def get_forecast(spot_id: str, response: Response) -> dict[str, Any]:
     spot = get_spot_by_id(spot_id)
     if spot is None:
         raise HTTPException(
@@ -121,6 +121,9 @@ async def get_forecast(spot_id: str) -> dict[str, Any]:
             detail=f"No hay previsión almacenada todavía para '{spot.id}'.",
         )
 
+    response.headers["Cache-Control"] = (
+        "public, max-age=1800, stale-while-revalidate=21600"
+    )
     return cached
 
 
