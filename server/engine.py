@@ -12,6 +12,8 @@ from typing import Any, Optional
 from server.connectors.aemet import AemetConnector
 from server.connectors.base import BaseConnector, ConnectorPayload
 from server.connectors.copernicus_ibi import CopernicusIbiConnector
+from server.connectors.dwd_icon_eu import DwdIconEuConnector
+from server.connectors.meteofrance import MeteoFranceConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.puertos_estado import PuertosEstadoConnector
 from server.db import (
@@ -27,6 +29,9 @@ logger = logging.getLogger("mareas.engine")
 
 TOTAL_SLOTS = 128  # 16 días * 8 tramos de 3h (índices 0..127)
 SLOT_STEP_HOURS = 3
+
+WIND_CONSENSUS_CONNECTORS = frozenset({"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance"})
+PRESSURE_CONSENSUS_CONNECTORS = frozenset({"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance"})
 
 WEEKDAYS_SHORT = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 WEEKDAYS_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
@@ -167,6 +172,8 @@ class ForecastEngine:
                 AemetConnector(),
                 PuertosEstadoConnector(),
                 CopernicusIbiConnector(),
+                DwdIconEuConnector(),
+                MeteoFranceConnector(),
             ]
         self._connectors: list[BaseConnector] = sorted(
             connectors,
@@ -219,13 +226,15 @@ class ForecastEngine:
         Los campos opcionales de oleaje desglosado y física oceánica (`swell*`,
         `secondarySwell*`, `windWave*`, `waterTemp`, `current*`) se rellenan desde el
         conector de mayor prioridad que los aporte.
-        En el viento (`windSpeed`, `windGust`, `windDirection`) de 0-48h, cuando coinciden
-        MeteoGalicia y AEMET, se combinan mediante media simple de velocidad/racha y media
-        circular de dirección.
+        En el viento (`windSpeed`, `windGust`, `windDirection`) y la presión (`pressure`)
+        de 0-120h, cuando coinciden MeteoGalicia, AEMET, DWD ICON-EU y/o Météo-France,
+        se combinan mediante media aritmética para velocidad/racha/presión y media circular
+        para dirección.
         """
         merged_slots_by_index: dict[int, dict[str, Any]] = {}
         wave_blend_by_index: dict[int, dict[str, list[float]]] = {}
         wind_blend_by_index: dict[int, dict[str, list[float]]] = {}
+        pressure_blend_by_index: dict[int, list[float]] = {}
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
         tide_extremes: list[dict[str, Any]] = []
@@ -256,6 +265,7 @@ class ForecastEngine:
                     slot_index,
                     {"windSpeed": [], "windGust": [], "windDirection": []},
                 )
+                pressure_bucket = pressure_blend_by_index.setdefault(slot_index, [])
 
                 for key, value in slot_data.items():
                     if value is None:
@@ -272,7 +282,7 @@ class ForecastEngine:
                                 target[key] = fval
                     elif (
                         key in ("windSpeed", "windGust", "windDirection")
-                        and connector.name in ("meteogalicia", "aemet")
+                        and connector.name in WIND_CONSENSUS_CONNECTORS
                     ):
                         try:
                             fval = float(value)
@@ -280,6 +290,16 @@ class ForecastEngine:
                             continue
                         if math.isfinite(fval):
                             wind_bucket[key].append(fval)
+                            contributed = True
+                            if key not in target:
+                                target[key] = fval
+                    elif key == "pressure" and connector.name in PRESSURE_CONSENSUS_CONNECTORS:
+                        try:
+                            fval = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(fval) and 850.0 <= fval <= 1080.0:
+                            pressure_bucket.append(fval)
                             contributed = True
                             if key not in target:
                                 target[key] = fval
@@ -334,7 +354,7 @@ class ForecastEngine:
             if len(bucket["waveDirection"]) > 1:
                 target["waveDirection"] = circular_mean_degrees(bucket["waveDirection"])
 
-        # Aplicar combinación de viento/rachas 0-48h (media simple velocidad/racha, media circular dirección)
+        # Aplicar combinación de viento/rachas 0-120h (media aritmética velocidad/racha, media circular dirección)
         for idx, bucket in wind_blend_by_index.items():
             target = merged_slots_by_index.get(idx)
             if target is None:
@@ -345,6 +365,14 @@ class ForecastEngine:
                 target["windGust"] = round(sum(bucket["windGust"]) / len(bucket["windGust"]), 1)
             if len(bucket["windDirection"]) > 1:
                 target["windDirection"] = circular_mean_degrees(bucket["windDirection"])
+
+        # Aplicar combinación de presión 0-120h (media aritmética)
+        for idx, vals in pressure_blend_by_index.items():
+            target = merged_slots_by_index.get(idx)
+            if target is None:
+                continue
+            if len(vals) > 1:
+                target["pressure"] = round(sum(vals) / len(vals), 1)
 
         # Normalizar y completar campos derivados (wavePower, pressureTrend, isNight, etc.)
         last_wave_height = 0.0
