@@ -6,11 +6,12 @@ import { DayStrip } from './components/DayStrip';
 import { ForecastTable } from './components/ForecastTable';
 import { Header } from './components/Header';
 import { ReliabilityPopover } from './components/ReliabilityPopover';
+import { SlotDetailDrawer } from './components/SlotDetailDrawer';
 import { ThresholdDrawer } from './components/ThresholdDrawer';
 import { getMockForecast } from './data/mockForecast';
 import { SPOTS } from './data/spots';
 import { fetchSpotForecast, getCachedForecast } from './services/forecastApi';
-import type { SpotForecast, SpotId, UserProfileConfig } from './types/forecast';
+import type { ForecastSlot, SpotForecast, SpotId, UserProfileConfig } from './types/forecast';
 import {
   DEFAULT_PROFILE_CONFIG,
   evaluateDayStatus,
@@ -96,6 +97,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [bestSpotOpen, setBestSpotOpen] = useState<boolean>(false);
   const [reliabilityOpen, setReliabilityOpen] = useState<boolean>(false);
+  const [selectedSlot, setSelectedSlot] = useState<ForecastSlot | null>(null);
 
   // Persist user profile thresholds
   useEffect(() => {
@@ -219,6 +221,7 @@ export function App() {
 
   const handleSelectSpot = (spotId: SpotId) => {
     setSelectedSpotId(spotId);
+    setSelectedSlot(null);
     setActiveDayIndex(0);
     setScrollTargetDay((prev) => ({ dayIndex: 0, seq: (prev?.seq ?? 0) + 1 }));
   };
@@ -352,6 +355,8 @@ export function App() {
             profileConfig={profileConfig}
             scrollTargetDay={scrollTargetDay}
             onVisibleDayChange={setActiveDayIndex}
+            onSelectSlot={setSelectedSlot}
+            selectedSlotIndex={selectedSlot?.index ?? null}
           />
         </main>
 
@@ -409,6 +414,15 @@ export function App() {
           sourcesUsed={forecast.sourcesUsed}
           provider={forecast.provider}
           dataSource={forecast.source}
+        />
+
+        {/* 3-Hour Slot Detail Bottom Sheet */}
+        <SlotDetailDrawer
+          slot={selectedSlot}
+          day={selectedSlot ? (forecast.days[selectedSlot.dayIndex] ?? null) : null}
+          spot={forecast.spot}
+          profileConfig={profileConfig}
+          onClose={() => setSelectedSlot(null)}
         />
       </div>
     </div>

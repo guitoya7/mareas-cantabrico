@@ -37,6 +37,8 @@ interface ForecastTableProps {
   profileConfig: UserProfileConfig;
   scrollTargetDay: { dayIndex: number; seq: number } | null;
   onVisibleDayChange: (dayIndex: number) => void;
+  onSelectSlot?: (slot: ForecastSlot) => void;
+  selectedSlotIndex?: number | null;
 }
 
 /**
@@ -103,6 +105,8 @@ export function ForecastTable({
   profileConfig,
   scrollTargetDay,
   onVisibleDayChange,
+  onSelectSlot,
+  selectedSlotIndex = null,
 }: ForecastTableProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const programmaticScrollUntilRef = useRef<number>(0);
@@ -136,6 +140,18 @@ export function ForecastTable({
   };
 
   const totalGridWidth = slots.length * FORECAST_COL_WIDTH;
+  const isInteractive = Boolean(onSelectSlot);
+  const getSlotInteractiveClass = (slotIndex: number) => {
+    const isSelected = selectedSlotIndex === slotIndex;
+    return [
+      isInteractive
+        ? 'cursor-pointer transition-[filter,box-shadow] hover:brightness-125 active:brightness-110'
+        : '',
+      isSelected ? 'ring-1 ring-inset ring-sky-400/55' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  };
 
   return (
     <section aria-label="Tabla horaria sincronizada de mareas, oleaje y viento" className="relative bg-[#0B1120]">
@@ -232,10 +248,13 @@ export function ForecastTable({
                 const tl = getTrafficLightStyles(slotStatus);
 
                 return (
-                  <div
+                  <button
                     key={slot.index}
+                    type="button"
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
+                    aria-label={`Ver detalle ${String(slot.hour).padStart(2, '0')}:00`}
                     style={{ width: FORECAST_COL_WIDTH }}
-                    className={`flex shrink-0 flex-col items-center justify-center gap-0.5 py-1.5 ${
+                    className={`flex shrink-0 flex-col items-center justify-center gap-0.5 py-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400 ${
                       slot.isNight
                         ? 'bg-[#090E1B] text-slate-400'
                         : 'bg-[#131F36] text-slate-100'
@@ -243,7 +262,7 @@ export function ForecastTable({
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <div className="flex items-center gap-1">
                       {slot.isNight ? (
@@ -260,7 +279,7 @@ export function ForecastTable({
                         slot.isNight ? 'opacity-45' : 'opacity-90'
                       }`}
                     />
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -282,12 +301,13 @@ export function ForecastTable({
                 return (
                   <div
                     key={slot.index}
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
                     style={{ width: FORECAST_COL_WIDTH, backgroundColor: hm.bg }}
                     className={`flex shrink-0 flex-col items-center justify-center gap-1 py-2 ${
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[13px] font-extrabold leading-none ${hm.text}`}>
                       {slot.waveHeight.toFixed(1)}
@@ -320,12 +340,13 @@ export function ForecastTable({
                 return (
                   <div
                     key={slot.index}
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
                     style={{ width: FORECAST_COL_WIDTH, backgroundColor: hm.bg }}
                     className={`flex shrink-0 items-center justify-center py-2 ${
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
                       {slot.wavePeriod}
@@ -353,12 +374,13 @@ export function ForecastTable({
                 return (
                   <div
                     key={slot.index}
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
                     style={{ width: FORECAST_COL_WIDTH, backgroundColor: hm.bg }}
                     className={`flex shrink-0 items-center justify-center py-2 ${
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
                       {slot.wavePower}
@@ -385,12 +407,13 @@ export function ForecastTable({
                 return (
                   <div
                     key={slot.index}
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
                     style={{ width: FORECAST_COL_WIDTH, backgroundColor: hm.bg }}
                     className={`flex shrink-0 flex-col items-center justify-center gap-0.5 py-2 ${
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12.5px] font-extrabold leading-none ${hm.text}`}>
                       {slot.windSpeed}
@@ -430,12 +453,13 @@ export function ForecastTable({
                 return (
                   <div
                     key={slot.index}
+                    onClick={onSelectSlot ? () => onSelectSlot(slot) : undefined}
                     style={{ width: FORECAST_COL_WIDTH, backgroundColor: hm.bg }}
                     className={`flex shrink-0 flex-col items-center justify-center gap-0.5 py-2 ${
                       isDayStart
                         ? 'border-l border-[#334155]'
                         : 'border-l border-[#1E293B]/60'
-                    }`}
+                    } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[11px] font-bold leading-none ${hm.text}`}>
                       {slot.pressure}
