@@ -13,6 +13,14 @@ dist-ssr/
 .env
 .env.*
 !.env.example
+!server/.env.example
+
+# Python backend
+server/data/
+server/.venv/
+server/__pycache__/
+server/**/__pycache__/
+server/.env
 
 # Editor & OS files
 .DS_Store

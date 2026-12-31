@@ -1,0 +1,101 @@
+"""Modelos Pydantic alineados con el contrato de src/types/forecast.ts."""
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel
+
+SpotId = Literal[
+    "luarca",
+    "navia-frejulfe",
+    "tapia",
+    "ria-eo-castropol",
+    "ribadeo-catedrais",
+    "foz",
+    "burela",
+    "viveiro-covas",
+]
+
+SpotRegion = Literal["Asturias", "Galicia", "Asturias / Galicia"]
+PressureTrend = Literal["up", "down", "steady"]
+ReliabilityLevel = Literal["high", "medium", "low"]
+ForecastDataSource = Literal["live", "cache", "offline-cache", "fallback"]
+
+
+class Spot(BaseModel):
+    id: SpotId
+    name: str
+    region: SpotRegion
+    lat: float
+    lon: float
+    coords: str
+    orientation: str
+    exposedAngles: tuple[int, int]
+    shelterFactor: float
+    swellExposure: float
+    windExposure: float
+    tideOffsetMin: int
+    tideScale: float
+    seed: int
+
+
+class ForecastSlot(BaseModel):
+    index: int
+    dayIndex: int
+    dateKey: str
+    hour: int
+    hoursFromStart: float
+    isNight: bool
+    waveHeight: float
+    waveDirection: float
+    wavePeriod: float
+    wavePower: float
+    windSpeed: float
+    windGust: float
+    windDirection: float
+    pressure: float
+    pressureTrend: PressureTrend
+    tideHeight: float
+
+
+class TideExtreme(BaseModel):
+    type: Literal["high", "low"]
+    hoursFromStart: float
+    timeLabel: str
+    height: float
+    dayIndex: int
+
+
+class TideSample(BaseModel):
+    hoursFromStart: float
+    height: float
+
+
+class ForecastDaySummary(BaseModel):
+    dayIndex: int
+    dateKey: str
+    shortLabel: str
+    weekday: str
+    dayNum: int
+    fullLabel: str
+    maxWave: float
+    minWave: float
+    maxWind: float
+    maxGust: float
+    avgPeriod: float
+    maxPower: float
+    tideCoeff: int
+    reliability: ReliabilityLevel
+    slots: list[ForecastSlot]
+
+
+class SpotForecast(BaseModel):
+    spot: Spot
+    generatedAt: str
+    fetchedAt: int
+    source: ForecastDataSource
+    days: list[ForecastDaySummary]
+    slots: list[ForecastSlot]
+    tideSamples: list[TideSample]
+    tideExtremes: list[TideExtreme]
+    sourcesUsed: Optional[list[str]] = None
+    serverGeneratedAt: Optional[int] = None
