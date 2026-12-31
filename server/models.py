@@ -58,6 +58,17 @@ class ForecastSlot(BaseModel):
     pressure: float
     pressureTrend: PressureTrend
     tideHeight: float
+    swellHeight: float | None = None
+    swellPeriod: float | None = None
+    swellDirection: int | None = None
+    secondarySwellHeight: float | None = None
+    secondarySwellPeriod: float | None = None
+    secondarySwellDirection: int | None = None
+    windWaveHeight: float | None = None
+    windWavePeriod: float | None = None
+    waterTemp: float | None = None
+    currentSpeed: float | None = None
+    currentDirection: int | None = None
 
 
 class TideExtreme(BaseModel):

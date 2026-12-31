@@ -2,6 +2,7 @@
 
 from server.connectors.aemet import AemetConnector
 from server.connectors.base import BaseConnector, ConnectorPayload
+from server.connectors.copernicus_ibi import CopernicusIbiConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.puertos_estado import PuertosEstadoConnector
 
@@ -9,6 +10,7 @@ __all__ = [
     "AemetConnector",
     "BaseConnector",
     "ConnectorPayload",
+    "CopernicusIbiConnector",
     "MeteoGaliciaConnector",
     "PuertosEstadoConnector",
 ]

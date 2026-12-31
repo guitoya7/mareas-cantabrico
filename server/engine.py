@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from server.connectors.aemet import AemetConnector
 from server.connectors.base import BaseConnector, ConnectorPayload
+from server.connectors.copernicus_ibi import CopernicusIbiConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.puertos_estado import PuertosEstadoConnector
 from server.db import (
@@ -66,6 +67,30 @@ def is_coastal_night(month_num: int, hour: int) -> bool:
     """Estima noche astronómica para la costa cantábrica (~43.5° N)."""
     idx = max(0, min(11, month_num - 1))
     return hour < _SUNRISE_BY_MONTH[idx] or hour >= _SUNSET_BY_MONTH[idx]
+
+
+def _opt_float(value: Any, decimals: int) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    return round(fval, decimals)
+
+
+def _opt_deg_int(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    return int(round(((fval % 360.0) + 360.0) % 360.0)) % 360
 
 
 def _build_day_summaries(
@@ -141,6 +166,7 @@ class ForecastEngine:
                 MeteoGaliciaConnector(),
                 AemetConnector(),
                 PuertosEstadoConnector(),
+                CopernicusIbiConnector(),
             ]
         self._connectors: list[BaseConnector] = sorted(
             connectors,
@@ -188,8 +214,11 @@ class ForecastEngine:
         Para cada tramo horario `0..127`, cada conector solo aporta datos si el tramo
         entra dentro de su `max_horizon_hours` y rellena los campos aún no cubiertos.
         En el oleaje (`waveHeight`, `wavePeriod`, `waveDirection`), cuando coinciden
-        MeteoGalicia y Puertos del Estado (SIMAR/WANA) en el mismo tramo, se combinan
-        mediante media simple de altura/periodo y media circular de dirección.
+        MeteoGalicia, Puertos del Estado (SIMAR/WANA) y/o Copernicus IBI en el mismo tramo,
+        se combinan mediante media simple de altura/periodo y media circular de dirección.
+        Los campos opcionales de oleaje desglosado y física oceánica (`swell*`,
+        `secondarySwell*`, `windWave*`, `waterTemp`, `current*`) se rellenan desde el
+        conector de mayor prioridad que los aporte.
         En el viento (`windSpeed`, `windGust`, `windDirection`) de 0-48h, cuando coinciden
         MeteoGalicia y AEMET, se combinan mediante media simple de velocidad/racha y media
         circular de dirección.
@@ -397,6 +426,17 @@ class ForecastEngine:
                     "pressure": pressure,
                     "pressureTrend": pressure_trend,
                     "tideHeight": tide_height,
+                    "swellHeight": _opt_float(raw.get("swellHeight"), 2),
+                    "swellPeriod": _opt_float(raw.get("swellPeriod"), 1),
+                    "swellDirection": _opt_deg_int(raw.get("swellDirection")),
+                    "secondarySwellHeight": _opt_float(raw.get("secondarySwellHeight"), 2),
+                    "secondarySwellPeriod": _opt_float(raw.get("secondarySwellPeriod"), 1),
+                    "secondarySwellDirection": _opt_deg_int(raw.get("secondarySwellDirection")),
+                    "windWaveHeight": _opt_float(raw.get("windWaveHeight"), 2),
+                    "windWavePeriod": _opt_float(raw.get("windWavePeriod"), 1),
+                    "waterTemp": _opt_float(raw.get("waterTemp"), 2),
+                    "currentSpeed": _opt_float(raw.get("currentSpeed"), 2),
+                    "currentDirection": _opt_deg_int(raw.get("currentDirection")),
                 }
             )
 
@@ -489,12 +529,23 @@ class ForecastEngine:
         updated_spots: list[str] = []
         skipped_spots: list[str] = []
 
-        for spot in SPOTS:
-            forecast = await self.refresh_spot(spot)
-            if forecast is not None:
-                updated_spots.append(spot.id)
-            else:
-                skipped_spots.append(spot.id)
+        for connector in self._connectors:
+            begin_fn = getattr(connector, "begin_cycle", None)
+            if callable(begin_fn):
+                begin_fn()
+
+        try:
+            for spot in SPOTS:
+                forecast = await self.refresh_spot(spot)
+                if forecast is not None:
+                    updated_spots.append(spot.id)
+                else:
+                    skipped_spots.append(spot.id)
+        finally:
+            for connector in self._connectors:
+                end_fn = getattr(connector, "end_cycle", None)
+                if callable(end_fn):
+                    end_fn()
 
         purge_result = purge_old_data(days=purge_days)
         return {
