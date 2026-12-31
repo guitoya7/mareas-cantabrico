@@ -1,8 +1,11 @@
 import { getMockForecast, SPOTS } from '../data/mockForecast';
 import type {
+  CoastalAlert,
+  CoastalAlertLevel,
   ForecastDaySummary,
   ForecastSlot,
   PressureTrend,
+  RealtimeBuoy,
   ReliabilityLevel,
   Spot,
   SpotForecast,
@@ -644,15 +647,13 @@ function normalizeSelfHostedForecast(
 
   let days: ForecastDaySummary[];
   if (Array.isArray(payload.days) && payload.days.length > 0) {
-    days = hasServerTides
-      ? payload.days
-      : payload.days.map((day) => ({
-          ...day,
-          tideCoeff: calculateTideCoeffForDay(tideSamples, day.dayIndex),
-          slots: Array.isArray(day.slots)
-            ? day.slots.map((ds) => slotsByIndex.get(ds.index) ?? ds)
-            : slots.filter((s) => s.dayIndex === day.dayIndex),
-        }));
+    days = payload.days.map((day) => ({
+      ...day,
+      ...(!hasServerTides ? { tideCoeff: calculateTideCoeffForDay(tideSamples, day.dayIndex) } : {}),
+      slots: Array.isArray(day.slots)
+        ? day.slots.map((ds) => slotsByIndex.get(ds.index) ?? ds)
+        : slots.filter((s) => s.dayIndex === day.dayIndex),
+    }));
   } else {
     days = buildDaysFromSlots(slots, startDate, tideSamples);
   }
@@ -673,6 +674,53 @@ function normalizeSelfHostedForecast(
       : undefined
     : false;
 
+  const realtimeBuoy: RealtimeBuoy | undefined =
+    payload.realtimeBuoy &&
+    typeof payload.realtimeBuoy === 'object' &&
+    typeof payload.realtimeBuoy.stationName === 'string' &&
+    payload.realtimeBuoy.stationName.trim().length > 0
+      ? {
+          stationName: payload.realtimeBuoy.stationName.trim(),
+          updatedAt: typeof payload.realtimeBuoy.updatedAt === 'string' ? payload.realtimeBuoy.updatedAt : null,
+          waveHeight: isValidNum(payload.realtimeBuoy.waveHeight) ? payload.realtimeBuoy.waveHeight : null,
+          wavePeriod: isValidNum(payload.realtimeBuoy.wavePeriod) ? payload.realtimeBuoy.wavePeriod : null,
+          waveDirection: isValidNum(payload.realtimeBuoy.waveDirection) ? payload.realtimeBuoy.waveDirection : null,
+          waterTemp: isValidNum(payload.realtimeBuoy.waterTemp) ? payload.realtimeBuoy.waterTemp : null,
+          isStale: Boolean(payload.realtimeBuoy.isStale),
+        }
+      : undefined;
+
+  const validAlertLevels = new Set<CoastalAlertLevel>(['yellow', 'orange', 'red']);
+  const coastalAlerts: CoastalAlert[] | undefined = Array.isArray(payload.coastalAlerts)
+    ? payload.coastalAlerts
+        .filter((item): item is CoastalAlert => {
+          if (!item || typeof item !== 'object') return false;
+          const candidate = item as unknown as Record<string, unknown>;
+          return (
+            typeof candidate.level === 'string' &&
+            validAlertLevels.has(candidate.level as CoastalAlertLevel) &&
+            (typeof candidate.headline === 'string' || typeof candidate.phenomenon === 'string')
+          );
+        })
+        .map((alert) => ({
+          level: alert.level,
+          phenomenon:
+            typeof alert.phenomenon === 'string' && alert.phenomenon.trim().length > 0
+              ? alert.phenomenon.trim()
+              : 'Fenómenos costeros',
+          headline:
+            typeof alert.headline === 'string' && alert.headline.trim().length > 0
+              ? alert.headline.trim()
+              : alert.phenomenon,
+          onset: typeof alert.onset === 'string' ? alert.onset : null,
+          expires: typeof alert.expires === 'string' ? alert.expires : null,
+          source: typeof alert.source === 'string' && alert.source.trim().length > 0 ? alert.source.trim() : 'AEMET',
+        }))
+    : undefined;
+
+  const nowcastApplied = typeof payload.nowcastApplied === 'boolean' ? payload.nowcastApplied : undefined;
+  const serverGeneratedAt = isValidNum(payload.serverGeneratedAt) ? payload.serverGeneratedAt : undefined;
+
   return {
     spot,
     generatedAt: formatGeneratedAtLabel(payload.generatedAt, fetchedAt),
@@ -682,6 +730,10 @@ function normalizeSelfHostedForecast(
     tideSource,
     ...(barometricAdjusted !== undefined ? { barometricAdjusted } : {}),
     sourcesUsed,
+    ...(serverGeneratedAt !== undefined ? { serverGeneratedAt } : {}),
+    ...(realtimeBuoy !== undefined ? { realtimeBuoy } : {}),
+    ...(nowcastApplied !== undefined ? { nowcastApplied } : {}),
+    ...(coastalAlerts !== undefined ? { coastalAlerts } : {}),
     days,
     slots,
     tideSamples,

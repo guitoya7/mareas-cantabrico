@@ -72,6 +72,28 @@ export interface ForecastSlot {
   tideHeight: number;
   /** Astronomical tide height in meters before barometric adjustment */
   astronomicalTideHeight?: number | null;
+  /** Primary swell significant height in meters */
+  swellHeight?: number | null;
+  /** Primary swell period in seconds */
+  swellPeriod?: number | null;
+  /** Primary swell origin direction in degrees */
+  swellDirection?: number | null;
+  /** Secondary swell significant height in meters */
+  secondarySwellHeight?: number | null;
+  /** Secondary swell period in seconds */
+  secondarySwellPeriod?: number | null;
+  /** Secondary swell origin direction in degrees */
+  secondarySwellDirection?: number | null;
+  /** Wind-sea (chop) height in meters */
+  windWaveHeight?: number | null;
+  /** Wind-sea (chop) period in seconds */
+  windWavePeriod?: number | null;
+  /** Sea surface water temperature in °C */
+  waterTemp?: number | null;
+  /** Ocean surface current speed in m/s */
+  currentSpeed?: number | null;
+  /** Ocean surface current direction in degrees */
+  currentDirection?: number | null;
 }
 
 export interface TideExtreme {
@@ -100,6 +122,12 @@ export interface TideSample {
   barometricAdjusted?: boolean | null;
 }
 
+export interface ModelSpread {
+  windSpreadKmh?: number | null;
+  waveSpreadM?: number | null;
+  modelsCount?: number | null;
+}
+
 export interface ForecastDaySummary {
   dayIndex: number;
   dateKey: string;
@@ -120,7 +148,32 @@ export interface ForecastDaySummary {
   /** Tide coefficient (30 - 110) */
   tideCoeff: number;
   reliability: ReliabilityLevel;
+  /** Ensemble confidence score (0 - 100) from self-hosted backend */
+  confidenceScore?: number | null;
+  /** Inter-model spread metrics from self-hosted backend */
+  modelSpread?: ModelSpread | null;
   slots: ForecastSlot[];
+}
+
+export interface RealtimeBuoy {
+  stationName: string;
+  updatedAt?: string | null;
+  waveHeight?: number | null;
+  wavePeriod?: number | null;
+  waveDirection?: number | null;
+  waterTemp?: number | null;
+  isStale?: boolean;
+}
+
+export type CoastalAlertLevel = 'yellow' | 'orange' | 'red';
+
+export interface CoastalAlert {
+  level: CoastalAlertLevel;
+  phenomenon: string;
+  headline: string;
+  onset?: string | null;
+  expires?: string | null;
+  source?: string | null;
 }
 
 export type ForecastDataSource = 'live' | 'cache' | 'offline-cache' | 'fallback';
@@ -142,6 +195,14 @@ export interface SpotForecast {
   barometricAdjusted?: boolean | null;
   /** Active upstream connectors reported by the self-hosted backend */
   sourcesUsed?: string[];
+  /** Unix epoch ms when the self-hosted server generated the forecast */
+  serverGeneratedAt?: number | null;
+  /** Live Puertos del Estado buoy observation */
+  realtimeBuoy?: RealtimeBuoy | null;
+  /** Whether live buoy nowcast calibration was applied to near-term slots */
+  nowcastApplied?: boolean | null;
+  /** Active AEMET coastal weather alerts for this spot */
+  coastalAlerts?: CoastalAlert[] | null;
   days: ForecastDaySummary[];
   slots: ForecastSlot[];
   tideSamples: TideSample[];

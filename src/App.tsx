@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Compass } from 'lucide-react';
+import { Compass, Radio } from 'lucide-react';
 import { BestSpotModal } from './components/BestSpotModal';
+import { CoastalAlertBanner } from './components/CoastalAlertBanner';
 import { DayStrip } from './components/DayStrip';
 import { ForecastTable } from './components/ForecastTable';
 import { Header } from './components/Header';
+import { ReliabilityPopover } from './components/ReliabilityPopover';
 import { ThresholdDrawer } from './components/ThresholdDrawer';
 import { getMockForecast } from './data/mockForecast';
 import { SPOTS } from './data/spots';
@@ -93,6 +95,7 @@ export function App() {
   );
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [bestSpotOpen, setBestSpotOpen] = useState<boolean>(false);
+  const [reliabilityOpen, setReliabilityOpen] = useState<boolean>(false);
 
   // Persist user profile thresholds
   useEffect(() => {
@@ -229,6 +232,24 @@ export function App() {
   const activeDayStatus = dayStatuses[activeDayIndex] ?? 'amber';
   const activeTl = getTrafficLightStyles(activeDayStatus);
   const activeRel = getReliabilityMeta(activeDay.reliability);
+  const hasConfidenceScore =
+    typeof activeDay.confidenceScore === 'number' && Number.isFinite(activeDay.confidenceScore);
+
+  const liveBuoy =
+    activeDayIndex === 0 && forecast.realtimeBuoy && !forecast.realtimeBuoy.isStale
+      ? forecast.realtimeBuoy
+      : null;
+
+  const buoyStationLabel = liveBuoy
+    ? /estaca/i.test(liveBuoy.stationName)
+      ? 'Boya Estaca'
+      : /pe[ñn]as/i.test(liveBuoy.stationName)
+        ? 'Cabo Peñas'
+        : liveBuoy.stationName
+    : '';
+
+  const tideFooterLabel =
+    forecast.tideSource === 'ihm' ? 'Marea oficial IHM (+ presión)' : 'Marea astronómica local';
 
   const sourceLabel =
     forecast.source === 'live' || forecast.source === 'cache'
@@ -259,6 +280,9 @@ export function App() {
           onRefresh={handleManualRefresh}
         />
 
+        {/* Active AEMET Coastal Alerts Banner (0 px when empty) */}
+        <CoastalAlertBanner alerts={forecast.coastalAlerts} />
+
         {/* 2. 16-Day Traffic-Light Strip */}
         <DayStrip
           items={dayItems}
@@ -267,22 +291,54 @@ export function App() {
         />
 
         {/* Compact Active Day Context Bar */}
-        <div className="flex items-center justify-between border-b border-[#1E293B] bg-[#131C31]/70 px-3 py-1.5 text-[11px]">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-100">{activeDay.fullLabel}</span>
+        <div className="flex items-center justify-between gap-2 border-b border-[#1E293B] bg-[#131C31]/70 px-3 py-1.5 text-[11px]">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-bold text-slate-100">{activeDay.fullLabel}</span>
             <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${activeTl.badge}`}
+              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${activeTl.badge}`}
             >
               {activeTl.label}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setReliabilityOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#1E293B] bg-[#0B1120]/80 px-2 py-0.5 transition-colors hover:border-sky-400/50 hover:bg-[#131C31] active:scale-[0.98]"
+            aria-label={`Ver detalle de ${activeRel.label}`}
+          >
             <span className={`h-1.5 w-1.5 rounded-full ${activeRel.dotClass}`} />
-            <span className={`text-[10px] font-semibold ${activeRel.textClass}`}>
+            <span className={`tnum text-[10px] font-semibold ${activeRel.textClass}`}>
               {activeRel.label}
+              {hasConfidenceScore ? ` · ${Math.round(activeDay.confidenceScore!)}%` : ''}
             </span>
-          </div>
+          </button>
         </div>
+
+        {/* Live Buoy Micro-Strip (Day 0 only, hidden when stale or unavailable) */}
+        {liveBuoy && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#1E293B] bg-[#0D1628] px-3 py-1 text-[10.5px] text-slate-300">
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+              <Radio className="h-3 w-3 shrink-0 text-cyan-400" />
+              <span className="truncate font-semibold text-slate-200">{buoyStationLabel}</span>
+              <span className="tnum flex shrink-0 items-center gap-1.5 text-slate-300">
+                {typeof liveBuoy.waveHeight === 'number' && Number.isFinite(liveBuoy.waveHeight) && (
+                  <span>{liveBuoy.waveHeight.toFixed(1)}m</span>
+                )}
+                {typeof liveBuoy.wavePeriod === 'number' && Number.isFinite(liveBuoy.wavePeriod) && (
+                  <span className="text-slate-400">{Math.round(liveBuoy.wavePeriod)}s</span>
+                )}
+                {typeof liveBuoy.waterTemp === 'number' && Number.isFinite(liveBuoy.waterTemp) && (
+                  <span className="text-cyan-300">{liveBuoy.waterTemp.toFixed(1)}°C</span>
+                )}
+              </span>
+            </div>
+            {forecast.nowcastApplied === true && (
+              <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.25 text-[9.5px] font-bold leading-tight text-cyan-200">
+                Calibrado
+              </span>
+            )}
+          </div>
+        )}
 
         {/* 3. Synchronized Windguru Table + Continuous SVG Tide Curve */}
         <main className="flex-1">
@@ -301,15 +357,15 @@ export function App() {
 
         {/* Minimal Coastal Footer */}
         <footer className="border-t border-[#1E293B] bg-[#0B1120] px-3 pb-16 pt-2.5 text-[10px] text-slate-400">
-          <div className="flex items-center justify-between">
-            <span className="tnum font-medium text-slate-300">{forecast.spot.coords}</span>
-            <span className="rounded bg-[#131C31] px-1.5 py-0.5 font-semibold text-sky-300 ring-1 ring-[#1E293B]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="tnum shrink-0 font-medium text-slate-300">{forecast.spot.coords}</span>
+            <span className="truncate rounded bg-[#131C31] px-1.5 py-0.5 font-semibold text-sky-300 ring-1 ring-[#1E293B]">
               {sourceLabel}
             </span>
           </div>
-          <div className="mt-1 flex items-center justify-between text-slate-500">
-            <span>Marea astronómica local · Flechas en dirección de avance</span>
-            <span className="tnum">Act. {forecast.generatedAt}</span>
+          <div className="mt-1 flex items-center justify-between gap-2 text-slate-500">
+            <span className="truncate">{tideFooterLabel} · Flechas en dirección de avance</span>
+            <span className="tnum shrink-0">Act. {forecast.generatedAt}</span>
           </div>
         </footer>
 
@@ -343,6 +399,16 @@ export function App() {
           activeSpotId={selectedSpotId}
           profileConfig={profileConfig}
           onSelectSpot={handleSelectSpot}
+        />
+
+        {/* Reliability & Model Agreement Popover */}
+        <ReliabilityPopover
+          open={reliabilityOpen}
+          onClose={() => setReliabilityOpen(false)}
+          day={activeDay}
+          sourcesUsed={forecast.sourcesUsed}
+          provider={forecast.provider}
+          dataSource={forecast.source}
         />
       </div>
     </div>
