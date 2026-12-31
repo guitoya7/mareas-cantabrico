@@ -13,8 +13,10 @@ from server.connectors.aemet import AemetConnector
 from server.connectors.base import BaseConnector, ConnectorPayload
 from server.connectors.copernicus_ibi import CopernicusIbiConnector
 from server.connectors.dwd_icon_eu import DwdIconEuConnector
+from server.connectors.ecmwf_opendata import EcmwfOpenDataConnector
 from server.connectors.meteofrance import MeteoFranceConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
+from server.connectors.noaa_gfs import NoaaGfsConnector
 from server.connectors.puertos_estado import PuertosEstadoConnector
 from server.db import (
     get_spot_forecast,
@@ -30,8 +32,17 @@ logger = logging.getLogger("mareas.engine")
 TOTAL_SLOTS = 128  # 16 días * 8 tramos de 3h (índices 0..127)
 SLOT_STEP_HOURS = 3
 
-WIND_CONSENSUS_CONNECTORS = frozenset({"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance"})
-PRESSURE_CONSENSUS_CONNECTORS = frozenset({"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance"})
+GLOBAL_CONNECTORS = frozenset({"ecmwf_opendata", "noaa_gfs"})
+WIND_CONSENSUS_CONNECTORS = frozenset(
+    {"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance", "ecmwf_opendata", "noaa_gfs"}
+)
+PRESSURE_CONSENSUS_CONNECTORS = frozenset(
+    {"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance", "ecmwf_opendata", "noaa_gfs"}
+)
+_SLOT_META_KEYS = frozenset({"index", "dayIndex", "dateKey", "hour", "hoursFromStart", "isNight"})
+_BLENDED_METRIC_KEYS = frozenset(
+    {"waveHeight", "wavePeriod", "waveDirection", "windSpeed", "windGust", "windDirection", "pressure"}
+)
 
 WEEKDAYS_SHORT = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 WEEKDAYS_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
@@ -174,6 +185,8 @@ class ForecastEngine:
                 CopernicusIbiConnector(),
                 DwdIconEuConnector(),
                 MeteoFranceConnector(),
+                EcmwfOpenDataConnector(),
+                NoaaGfsConnector(),
             ]
         self._connectors: list[BaseConnector] = sorted(
             connectors,
@@ -232,6 +245,7 @@ class ForecastEngine:
         para dirección.
         """
         merged_slots_by_index: dict[int, dict[str, Any]] = {}
+        regional_fields_by_index: dict[int, set[str]] = {}
         wave_blend_by_index: dict[int, dict[str, list[float]]] = {}
         wind_blend_by_index: dict[int, dict[str, list[float]]] = {}
         pressure_blend_by_index: dict[int, list[float]] = {}
@@ -245,6 +259,7 @@ class ForecastEngine:
         for connector, payload in results:
             raw_slots = payload.get("slots") or {}
             horizon_limit = payload.get("horizonHours", connector.max_horizon_hours)
+            is_global = connector.name in GLOBAL_CONNECTORS
             contributed = False
 
             for slot_index in range(TOTAL_SLOTS):
@@ -256,7 +271,12 @@ class ForecastEngine:
                 if not isinstance(slot_data, dict):
                     continue
 
-                target = merged_slots_by_index.setdefault(slot_index, {})
+                existing_target = merged_slots_by_index.get(slot_index)
+                target = existing_target if existing_target is not None else {}
+                regional_keys = regional_fields_by_index.get(slot_index, set())
+                pending_meta: dict[str, Any] = {}
+                slot_has_global_metric = False
+
                 blend_bucket = wave_blend_by_index.setdefault(
                     slot_index,
                     {"waveHeight": [], "wavePeriod": [], "waveDirection": []},
@@ -270,6 +290,13 @@ class ForecastEngine:
                 for key, value in slot_data.items():
                     if value is None:
                         continue
+                    if is_global and key in _SLOT_META_KEYS:
+                        if key not in target:
+                            pending_meta[key] = value
+                        continue
+                    if is_global and key in _BLENDED_METRIC_KEYS and key in regional_keys:
+                        continue
+
                     if key in ("waveHeight", "wavePeriod", "waveDirection"):
                         try:
                             fval = float(value)
@@ -278,6 +305,10 @@ class ForecastEngine:
                         if math.isfinite(fval):
                             blend_bucket[key].append(fval)
                             contributed = True
+                            if is_global:
+                                slot_has_global_metric = True
+                            else:
+                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
                             if key not in target:
                                 target[key] = fval
                     elif (
@@ -291,6 +322,10 @@ class ForecastEngine:
                         if math.isfinite(fval):
                             wind_bucket[key].append(fval)
                             contributed = True
+                            if is_global:
+                                slot_has_global_metric = True
+                            else:
+                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
                             if key not in target:
                                 target[key] = fval
                     elif key == "pressure" and connector.name in PRESSURE_CONSENSUS_CONNECTORS:
@@ -301,11 +336,28 @@ class ForecastEngine:
                         if math.isfinite(fval) and 850.0 <= fval <= 1080.0:
                             pressure_bucket.append(fval)
                             contributed = True
+                            if is_global:
+                                slot_has_global_metric = True
+                            else:
+                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
                             if key not in target:
                                 target[key] = fval
                     elif key not in target:
                         target[key] = value
-                        contributed = True
+                        if is_global:
+                            slot_has_global_metric = True
+                        else:
+                            contributed = True
+                            if key in _BLENDED_METRIC_KEYS:
+                                regional_fields_by_index.setdefault(slot_index, set()).add(key)
+
+                if is_global:
+                    if slot_has_global_metric:
+                        for mk, mv in pending_meta.items():
+                            target.setdefault(mk, mv)
+                        merged_slots_by_index[slot_index] = target
+                elif target:
+                    merged_slots_by_index[slot_index] = target
 
             if realtime_buoy is None and isinstance(payload.get("realtimeBuoy"), dict):
                 realtime_buoy = payload["realtimeBuoy"]
@@ -468,7 +520,10 @@ class ForecastEngine:
                 }
             )
 
-        if not days_summary and ordered_slots:
+        if ordered_slots and (
+            not days_summary
+            or len(days_summary) < len({int(s["dayIndex"]) for s in ordered_slots})
+        ):
             days_summary = _build_day_summaries(ordered_slots, tide_samples)
 
         generated_iso = datetime.fromtimestamp(
