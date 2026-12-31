@@ -88,6 +88,16 @@ class ForecastDaySummary(BaseModel):
     slots: list[ForecastSlot]
 
 
+class RealtimeBuoy(BaseModel):
+    stationName: str
+    updatedAt: Optional[str] = None
+    waveHeight: Optional[float] = None
+    wavePeriod: Optional[float] = None
+    waveDirection: Optional[float] = None
+    waterTemp: Optional[float] = None
+    isStale: bool = False
+
+
 class SpotForecast(BaseModel):
     spot: Spot
     generatedAt: str
@@ -99,3 +109,4 @@ class SpotForecast(BaseModel):
     tideExtremes: list[TideExtreme]
     sourcesUsed: Optional[list[str]] = None
     serverGeneratedAt: Optional[int] = None
+    realtimeBuoy: Optional[RealtimeBuoy] = None

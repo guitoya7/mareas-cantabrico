@@ -137,7 +137,95 @@ SPOTS: list[Spot] = [
 
 SPOTS_BY_ID: dict[str, Spot] = {spot.id: spot for spot in SPOTS}
 
+# Estaciones de referencia de Puertos del Estado (Portus)
+REDEXT_BUOYS: dict[str, dict[str, object]] = {
+    "cabo-penas": {
+        "id": 2242,
+        "name": "Boya de Cabo de Peñas",
+        "lat": 43.75,
+        "lon": -6.18,
+    },
+    "estaca-bares": {
+        "id": 2244,
+        "name": "Boya de Estaca de Bares",
+        "lat": 44.12,
+        "lon": -7.68,
+    },
+}
+
+REDMAR_GAUGES: dict[str, dict[str, object]] = {
+    "gijon": {
+        "id": 3108,
+        "name": "Mareógrafo de Gijón 2",
+        "lat": 43.55803,
+        "lon": -5.69835,
+    },
+    "a-coruna": {
+        "id": 3219,
+        "name": "Mareógrafo de A Coruña 2",
+        "lat": 43.35727,
+        "lon": -8.38938,
+    },
+}
+
+# Asociación de cada spot con boya principal/secundaria, mareógrafo REDMAR y punto SIMAR/WANA cercano
+SPOT_PUERTOS_REFS: dict[str, dict[str, object]] = {
+    "luarca": {
+        "primaryBuoy": "cabo-penas",
+        "secondaryBuoy": "estaca-bares",
+        "tideGauge": "gijon",
+        "simarPointId": 3071038,
+    },
+    "navia-frejulfe": {
+        "primaryBuoy": "cabo-penas",
+        "secondaryBuoy": "estaca-bares",
+        "tideGauge": "gijon",
+        "simarPointId": 3068038,
+    },
+    "tapia": {
+        "primaryBuoy": "cabo-penas",
+        "secondaryBuoy": "estaca-bares",
+        "tideGauge": "gijon",
+        "simarPointId": 3060038,
+    },
+    "ria-eo-castropol": {
+        "primaryBuoy": "estaca-bares",
+        "secondaryBuoy": "cabo-penas",
+        "tideGauge": "gijon",
+        "simarPointId": 3059038,
+    },
+    "ribadeo-catedrais": {
+        "primaryBuoy": "estaca-bares",
+        "secondaryBuoy": "cabo-penas",
+        "tideGauge": "a-coruna",
+        "simarPointId": 3056038,
+    },
+    "foz": {
+        "primaryBuoy": "estaca-bares",
+        "secondaryBuoy": "cabo-penas",
+        "tideGauge": "a-coruna",
+        "simarPointId": 3054038,
+    },
+    "burela": {
+        "primaryBuoy": "estaca-bares",
+        "secondaryBuoy": "cabo-penas",
+        "tideGauge": "a-coruna",
+        "simarPointId": 3052040,
+    },
+    "viveiro-covas": {
+        "primaryBuoy": "estaca-bares",
+        "secondaryBuoy": "cabo-penas",
+        "tideGauge": "a-coruna",
+        "simarPointId": 3046041,
+    },
+}
+
 
 def get_spot_by_id(spot_id: str) -> Optional[Spot]:
     """Devuelve el spot correspondiente o None si el identificador no es válido."""
     return SPOTS_BY_ID.get(spot_id)
+
+
+def get_spot_puertos_refs(spot_id: str) -> Optional[dict[str, object]]:
+    """Devuelve las referencias de boyas REDEXT, mareógrafo REDMAR y punto SIMAR de un spot."""
+    return SPOT_PUERTOS_REFS.get(spot_id)

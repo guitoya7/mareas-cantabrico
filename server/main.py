@@ -38,7 +38,7 @@ def _parse_cors_origins() -> list[str]:
 REFRESH_INTERVAL_HOURS = int(os.getenv("REFRESH_INTERVAL_HOURS", "3"))
 PURGE_RETENTION_DAYS = int(os.getenv("PURGE_RETENTION_DAYS", "7"))
 
-engine = ForecastEngine(connectors=[])
+engine = ForecastEngine()
 scheduler = AsyncIOScheduler()
 
 

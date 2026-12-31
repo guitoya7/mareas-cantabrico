@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from server.connectors.base import BaseConnector, ConnectorPayload
+from server.connectors.meteogalicia import MeteoGaliciaConnector
+from server.connectors.puertos_estado import PuertosEstadoConnector
 from server.db import (
     get_spot_forecast,
     purge_old_data,
@@ -23,13 +26,119 @@ logger = logging.getLogger("mareas.engine")
 TOTAL_SLOTS = 128  # 16 días * 8 tramos de 3h (índices 0..127)
 SLOT_STEP_HOURS = 3
 
+WEEKDAYS_SHORT = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+WEEKDAYS_FULL = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+MONTHS_SHORT = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+
+# Horas aproximadas de orto/ocaso en CET/CEST para 43.5° N (alineado con src/services/forecastApi.ts)
+_SUNRISE_BY_MONTH = [8.9, 8.4, 7.6, 7.7, 7.1, 6.8, 7.0, 7.5, 8.1, 8.6, 8.2, 8.8]
+_SUNSET_BY_MONTH = [18.3, 19.0, 19.6, 21.2, 21.8, 22.2, 22.1, 21.5, 20.6, 19.7, 18.1, 18.0]
+
+
+def calculate_wave_power(wave_height_m: float, wave_period_s: float) -> int:
+    """Potencia de ola en aguas profundas (kW/m): round(0.49 * H^2 * T)."""
+    return max(0, int(round(0.49 * (wave_height_m ** 2) * wave_period_s)))
+
+
+def circular_mean_degrees(angles: list[float]) -> float:
+    """Media circular en grados [0, 360) usando atan2(sum(sin), sum(cos))."""
+    valid = [a for a in angles if math.isfinite(a)]
+    if not valid:
+        return 0.0
+    sum_sin = sum(math.sin(math.radians(a)) for a in valid)
+    sum_cos = sum(math.cos(math.radians(a)) for a in valid)
+    mean_deg = math.degrees(math.atan2(sum_sin, sum_cos))
+    return round(((mean_deg % 360.0) + 360.0) % 360.0, 1)
+
+
+def classify_pressure_trend(current_hpa: float, previous_hpa: float) -> str:
+    """Tendencia barométrica en 3h (> +1 hPa up, < -1 hPa down, resto steady)."""
+    delta = current_hpa - previous_hpa
+    if delta > 1.0:
+        return "up"
+    if delta < -1.0:
+        return "down"
+    return "steady"
+
+
+def is_coastal_night(month_num: int, hour: int) -> bool:
+    """Estima noche astronómica para la costa cantábrica (~43.5° N)."""
+    idx = max(0, min(11, month_num - 1))
+    return hour < _SUNRISE_BY_MONTH[idx] or hour >= _SUNSET_BY_MONTH[idx]
+
+
+def _build_day_summaries(
+    slots: list[dict[str, Any]],
+    tide_samples: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Agrupa los tramos de 3h en resúmenes diarios compatibles con ForecastDaySummary."""
+    by_day: dict[int, list[dict[str, Any]]] = {}
+    for slot in slots:
+        by_day.setdefault(int(slot["dayIndex"]), []).append(slot)
+
+    days: list[dict[str, Any]] = []
+    for day_index in sorted(by_day.keys()):
+        day_slots = by_day[day_index]
+        date_key = str(day_slots[0]["dateKey"])
+        day_dt = datetime.strptime(date_key, "%Y-%m-%d")
+
+        weekday = WEEKDAYS_SHORT[day_dt.weekday()]
+        weekday_full = WEEKDAYS_FULL[day_dt.weekday()]
+        day_num = day_dt.day
+        month_short = MONTHS_SHORT[day_dt.month - 1]
+
+        max_wave = max(float(s["waveHeight"]) for s in day_slots)
+        min_wave = min(float(s["waveHeight"]) for s in day_slots)
+        max_wind = max(float(s["windSpeed"]) for s in day_slots)
+        max_gust = max(float(s["windGust"]) for s in day_slots)
+        max_power = max(float(s["wavePower"]) for s in day_slots)
+        avg_period = round(
+            sum(float(s["wavePeriod"]) for s in day_slots) / len(day_slots),
+            1,
+        )
+
+        day_tides = [
+            float(t["height"])
+            for t in tide_samples
+            if day_index * 24 <= float(t.get("hoursFromStart", -1)) < (day_index + 1) * 24
+        ]
+        tide_range = (max(day_tides) - min(day_tides)) if day_tides else 2.8
+        tide_coeff = int(round(max(34.0, min(108.0, (tide_range / 4.15) * 100.0))))
+
+        # Alta resolución en corto plazo (<= 72h), media hasta 96h
+        reliability = "high" if day_index <= 2 else ("medium" if day_index <= 4 else "low")
+
+        days.append(
+            {
+                "dayIndex": day_index,
+                "dateKey": date_key,
+                "shortLabel": f"{weekday} {day_num}",
+                "weekday": weekday,
+                "dayNum": day_num,
+                "fullLabel": f"{weekday_full} {day_num} {month_short}",
+                "maxWave": round(max_wave, 2),
+                "minWave": round(min_wave, 2),
+                "maxWind": round(max_wind, 1),
+                "maxGust": round(max_gust, 1),
+                "avgPeriod": avg_period,
+                "maxPower": round(max_power, 1),
+                "tideCoeff": tide_coeff,
+                "reliability": reliability,
+                "slots": day_slots,
+            }
+        )
+
+    return days
+
 
 class ForecastEngine:
     """Orquesta la consulta de conectores y la fusión por horizonte temporal."""
 
     def __init__(self, connectors: Optional[list[BaseConnector]] = None) -> None:
+        if connectors is None:
+            connectors = [MeteoGaliciaConnector(), PuertosEstadoConnector()]
         self._connectors: list[BaseConnector] = sorted(
-            connectors or [],
+            connectors,
             key=lambda c: c.priority,
         )
 
@@ -72,14 +181,18 @@ class ForecastEngine:
 
         Los conectores se evalúan de mayor a menor prioridad (menor `priority` primero).
         Para cada tramo horario `0..127`, cada conector solo aporta datos si el tramo
-        entra dentro de su `max_horizon_hours` y rellena únicamente los campos que
-        todavía no haya cubierto una fuente de mayor prioridad.
+        entra dentro de su `max_horizon_hours` y rellena los campos aún no cubiertos.
+        En el oleaje (`waveHeight`, `wavePeriod`, `waveDirection`), cuando coinciden
+        MeteoGalicia y Puertos del Estado (SIMAR/WANA) en el mismo tramo, se combinan
+        mediante media simple de altura/periodo y media circular de dirección.
         """
         merged_slots_by_index: dict[int, dict[str, Any]] = {}
+        wave_blend_by_index: dict[int, dict[str, list[float]]] = {}
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
         tide_extremes: list[dict[str, Any]] = []
         days_summary: list[dict[str, Any]] = []
+        realtime_buoy: Optional[dict[str, Any]] = None
 
         for connector, payload in results:
             raw_slots = payload.get("slots") or {}
@@ -96,10 +209,31 @@ class ForecastEngine:
                     continue
 
                 target = merged_slots_by_index.setdefault(slot_index, {})
+                blend_bucket = wave_blend_by_index.setdefault(
+                    slot_index,
+                    {"waveHeight": [], "wavePeriod": [], "waveDirection": []},
+                )
+
                 for key, value in slot_data.items():
-                    if value is not None and key not in target:
+                    if value is None:
+                        continue
+                    if key in ("waveHeight", "wavePeriod", "waveDirection"):
+                        try:
+                            fval = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(fval):
+                            blend_bucket[key].append(fval)
+                            contributed = True
+                            if key not in target:
+                                target[key] = fval
+                    elif key not in target:
                         target[key] = value
                         contributed = True
+
+            if realtime_buoy is None and isinstance(payload.get("realtimeBuoy"), dict):
+                realtime_buoy = payload["realtimeBuoy"]
+                contributed = True
 
             if not tide_samples and payload.get("tideSamples"):
                 tide_samples = payload["tideSamples"]
@@ -112,16 +246,114 @@ class ForecastEngine:
             if not days_summary and payload.get("days"):
                 days_summary = payload["days"]
 
-            if contributed and connector.name not in sources_used:
-                sources_used.append(connector.name)
+            source_label = str(
+                payload.get("source")
+                or getattr(connector, "display_name", None)
+                or connector.name
+            )
+            if contributed and source_label not in sources_used:
+                sources_used.append(source_label)
 
-        if not merged_slots_by_index:
+        if not merged_slots_by_index and realtime_buoy is None:
             return None
 
-        ordered_slots = [
-            merged_slots_by_index[idx]
-            for idx in sorted(merged_slots_by_index.keys())
-        ]
+        # Aplicar combinación de oleaje (media simple altura/periodo, media circular dirección)
+        for idx, bucket in wave_blend_by_index.items():
+            target = merged_slots_by_index.get(idx)
+            if target is None:
+                continue
+            if len(bucket["waveHeight"]) > 1:
+                target["waveHeight"] = round(sum(bucket["waveHeight"]) / len(bucket["waveHeight"]), 2)
+            if len(bucket["wavePeriod"]) > 1:
+                target["wavePeriod"] = round(sum(bucket["wavePeriod"]) / len(bucket["wavePeriod"]), 1)
+            if len(bucket["waveDirection"]) > 1:
+                target["waveDirection"] = circular_mean_degrees(bucket["waveDirection"])
+
+        # Normalizar y completar campos derivados (wavePower, pressureTrend, isNight, etc.)
+        last_wave_height = 0.0
+        last_wave_period = 0.0
+        last_wave_direction = 0.0
+        last_wind_speed = 0.0
+        last_wind_gust = 0.0
+        last_wind_direction = 0.0
+        last_pressure = 1013.0
+        prev_pressure: Optional[float] = None
+
+        ordered_slots: list[dict[str, Any]] = []
+        fallback_date = datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+
+        for idx in sorted(merged_slots_by_index.keys()):
+            raw = merged_slots_by_index[idx]
+            day_index = int(raw.get("dayIndex", idx // 8))
+            hour = int(raw.get("hour", (idx % 8) * SLOT_STEP_HOURS))
+            hours_from_start = float(raw.get("hoursFromStart", idx * SLOT_STEP_HOURS))
+            date_key = str(raw.get("dateKey") or fallback_date)
+            month_num = int(date_key.split("-")[1]) if "-" in date_key else 1
+
+            wave_height = round(float(raw.get("waveHeight", last_wave_height)), 2)
+            last_wave_height = wave_height
+
+            wave_period = round(float(raw.get("wavePeriod", last_wave_period)), 1)
+            last_wave_period = wave_period
+
+            wave_direction = round(float(raw.get("waveDirection", last_wave_direction)) % 360.0, 1)
+            last_wave_direction = wave_direction
+
+            wind_speed = round(float(raw.get("windSpeed", last_wind_speed)), 1)
+            last_wind_speed = wind_speed
+
+            raw_gust = raw.get("windGust")
+            wind_gust = round(
+                max(wind_speed, float(raw_gust) if raw_gust is not None else max(last_wind_gust, wind_speed * 1.25)),
+                1,
+            )
+            last_wind_gust = wind_gust
+
+            wind_direction = round(float(raw.get("windDirection", last_wind_direction)) % 360.0, 1)
+            last_wind_direction = wind_direction
+
+            pressure = round(float(raw.get("pressure", last_pressure)), 1)
+            last_pressure = pressure
+
+            pressure_trend = (
+                str(raw["pressureTrend"])
+                if raw.get("pressureTrend") in ("up", "down", "steady")
+                else classify_pressure_trend(pressure, prev_pressure if prev_pressure is not None else pressure)
+            )
+            prev_pressure = pressure
+
+            wave_power = (
+                float(raw["wavePower"])
+                if raw.get("wavePower") is not None
+                else float(calculate_wave_power(wave_height, wave_period))
+            )
+
+            tide_height = round(float(raw.get("tideHeight", 0.0)), 2)
+            is_night = bool(raw["isNight"]) if "isNight" in raw else is_coastal_night(month_num, hour)
+
+            ordered_slots.append(
+                {
+                    "index": idx,
+                    "dayIndex": day_index,
+                    "dateKey": date_key,
+                    "hour": hour,
+                    "hoursFromStart": hours_from_start,
+                    "isNight": is_night,
+                    "waveHeight": wave_height,
+                    "waveDirection": wave_direction,
+                    "wavePeriod": wave_period,
+                    "wavePower": wave_power,
+                    "windSpeed": wind_speed,
+                    "windGust": wind_gust,
+                    "windDirection": wind_direction,
+                    "pressure": pressure,
+                    "pressureTrend": pressure_trend,
+                    "tideHeight": tide_height,
+                }
+            )
+
+        if not days_summary and ordered_slots:
+            days_summary = _build_day_summaries(ordered_slots, tide_samples)
 
         generated_iso = datetime.fromtimestamp(
             generated_at_ms / 1000,
@@ -140,6 +372,7 @@ class ForecastEngine:
                 "tideExtremes": tide_extremes,
                 "sourcesUsed": sources_used,
                 "serverGeneratedAt": generated_at_ms,
+                "realtimeBuoy": realtime_buoy,
             }
         )
         return forecast
@@ -163,13 +396,28 @@ class ForecastEngine:
         for connector, payload in fetched:
             if payload is None:
                 continue
-            save_raw_observation(
-                source=connector.name,
-                spot_id=spot.id,
-                fetched_at=now_ms,
-                valid_time=str(payload.get("validTime") or valid_time_iso),
-                payload=payload,
-            )
+
+            sub_observations = payload.get("rawObservations")
+            if isinstance(sub_observations, list) and sub_observations:
+                for obs in sub_observations:
+                    if not isinstance(obs, dict) or not obs.get("source"):
+                        continue
+                    save_raw_observation(
+                        source=str(obs["source"]),
+                        spot_id=spot.id,
+                        fetched_at=now_ms,
+                        valid_time=str(obs.get("validTime") or payload.get("validTime") or valid_time_iso),
+                        payload=obs.get("payload", obs),
+                    )
+            else:
+                save_raw_observation(
+                    source=connector.name,
+                    spot_id=spot.id,
+                    fetched_at=now_ms,
+                    valid_time=str(payload.get("validTime") or valid_time_iso),
+                    payload=payload,
+                )
+
             valid_results.append((connector, payload))
 
         if not valid_results:
