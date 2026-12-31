@@ -14,6 +14,11 @@ from server.connectors.base import BaseConnector, ConnectorPayload
 from server.connectors.copernicus_ibi import CopernicusIbiConnector
 from server.connectors.dwd_icon_eu import DwdIconEuConnector
 from server.connectors.ecmwf_opendata import EcmwfOpenDataConnector
+from server.connectors.ihm_tides import (
+    IhmTidesConnector,
+    apply_barometric_correction,
+    evaluate_tide_height_at_hour,
+)
 from server.connectors.meteofrance import MeteoFranceConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.noaa_gfs import NoaaGfsConnector
@@ -112,6 +117,7 @@ def _opt_deg_int(value: Any) -> Optional[int]:
 def _build_day_summaries(
     slots: list[dict[str, Any]],
     tide_samples: list[dict[str, Any]],
+    tide_extremes: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Agrupa los tramos de 3h en resúmenes diarios compatibles con ForecastDaySummary."""
     by_day: dict[int, list[dict[str, Any]]] = {}
@@ -139,11 +145,26 @@ def _build_day_summaries(
             1,
         )
 
+        # Calcular coeficiente diario sobre altura astronómica pura (sin marea meteorológica)
         day_tides = [
-            float(t["height"])
+            float(
+                t["astronomicalHeight"]
+                if t.get("astronomicalHeight") is not None
+                else t["height"]
+            )
             for t in tide_samples
             if day_index * 24 <= float(t.get("hoursFromStart", -1)) < (day_index + 1) * 24
         ]
+        if tide_extremes:
+            day_tides.extend(
+                float(
+                    t["astronomicalHeight"]
+                    if t.get("astronomicalHeight") is not None
+                    else t["height"]
+                )
+                for t in tide_extremes
+                if int(t.get("dayIndex", -1)) == day_index
+            )
         tide_range = (max(day_tides) - min(day_tides)) if day_tides else 2.8
         tide_coeff = int(round(max(34.0, min(108.0, (tide_range / 4.15) * 100.0))))
 
@@ -179,6 +200,7 @@ class ForecastEngine:
     def __init__(self, connectors: Optional[list[BaseConnector]] = None) -> None:
         if connectors is None:
             connectors = [
+                IhmTidesConnector(),
                 MeteoGaliciaConnector(),
                 AemetConnector(),
                 PuertosEstadoConnector(),
@@ -252,6 +274,8 @@ class ForecastEngine:
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
         tide_extremes: list[dict[str, Any]] = []
+        tide_source: Optional[str] = None
+        barometric_adjusted: Optional[bool] = None
         days_summary: list[dict[str, Any]] = []
         realtime_buoy: Optional[dict[str, Any]] = None
         coastal_alerts: Optional[list[dict[str, Any]]] = None
@@ -375,10 +399,14 @@ class ForecastEngine:
             if not tide_samples and payload.get("tideSamples"):
                 tide_samples = payload["tideSamples"]
                 contributed = True
+                if tide_source is None and payload.get("tideSource") in ("ihm", "astronomical"):
+                    tide_source = str(payload["tideSource"])
 
             if not tide_extremes and payload.get("tideExtremes"):
                 tide_extremes = payload["tideExtremes"]
                 contributed = True
+                if tide_source is None and payload.get("tideSource") in ("ihm", "astronomical"):
+                    tide_source = str(payload["tideSource"])
 
             if not days_summary and payload.get("days"):
                 days_summary = payload["days"]
@@ -391,7 +419,13 @@ class ForecastEngine:
             if contributed and source_label not in sources_used:
                 sources_used.append(source_label)
 
-        if not merged_slots_by_index and realtime_buoy is None and coastal_alerts is None:
+        if (
+            not merged_slots_by_index
+            and realtime_buoy is None
+            and coastal_alerts is None
+            and not tide_samples
+            and not tide_extremes
+        ):
             return None
 
         # Aplicar combinación de oleaje (media simple altura/periodo, media circular dirección)
@@ -437,6 +471,7 @@ class ForecastEngine:
         prev_pressure: Optional[float] = None
 
         ordered_slots: list[dict[str, Any]] = []
+        slot_has_real_pressure: dict[int, bool] = {}
         fallback_date = datetime.fromtimestamp(generated_at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
         for idx in sorted(merged_slots_by_index.keys()):
@@ -469,6 +504,8 @@ class ForecastEngine:
             wind_direction = round(float(raw.get("windDirection", last_wind_direction)) % 360.0, 1)
             last_wind_direction = wind_direction
 
+            has_real_pressure = bool(pressure_blend_by_index.get(idx)) or (raw.get("pressure") is not None)
+            slot_has_real_pressure[idx] = has_real_pressure
             pressure = round(float(raw.get("pressure", last_pressure)), 1)
             last_pressure = pressure
 
@@ -506,6 +543,7 @@ class ForecastEngine:
                     "pressure": pressure,
                     "pressureTrend": pressure_trend,
                     "tideHeight": tide_height,
+                    "astronomicalTideHeight": _opt_float(raw.get("astronomicalTideHeight"), 2),
                     "swellHeight": _opt_float(raw.get("swellHeight"), 2),
                     "swellPeriod": _opt_float(raw.get("swellPeriod"), 1),
                     "swellDirection": _opt_deg_int(raw.get("swellDirection")),
@@ -520,11 +558,36 @@ class ForecastEngine:
                 }
             )
 
+        # Aplicar corrección barométrica (barómetro inverso) tras consolidar la presión del consenso
+        if tide_samples and tide_extremes:
+            pressure_series = [
+                (float(s["hoursFromStart"]), float(s["pressure"]))
+                for s in ordered_slots
+                if slot_has_real_pressure.get(int(s["index"]), False)
+            ]
+            tide_samples, tide_extremes, barometric_adjusted = apply_barometric_correction(
+                tide_samples,
+                tide_extremes,
+                pressure_series,
+            )
+            for slot in ordered_slots:
+                tide_h, astro_h = evaluate_tide_height_at_hour(
+                    tide_samples,
+                    float(slot["hoursFromStart"]),
+                )
+                slot["tideHeight"] = tide_h
+                slot["astronomicalTideHeight"] = astro_h
+        else:
+            tide_samples = []
+            tide_extremes = []
+            tide_source = None
+            barometric_adjusted = None
+
         if ordered_slots and (
             not days_summary
             or len(days_summary) < len({int(s["dayIndex"]) for s in ordered_slots})
         ):
-            days_summary = _build_day_summaries(ordered_slots, tide_samples)
+            days_summary = _build_day_summaries(ordered_slots, tide_samples, tide_extremes)
 
         generated_iso = datetime.fromtimestamp(
             generated_at_ms / 1000,
@@ -541,6 +604,8 @@ class ForecastEngine:
                 "slots": ordered_slots,
                 "tideSamples": tide_samples,
                 "tideExtremes": tide_extremes,
+                "tideSource": tide_source,
+                "barometricAdjusted": barometric_adjusted,
                 "sourcesUsed": sources_used,
                 "serverGeneratedAt": generated_at_ms,
                 "realtimeBuoy": realtime_buoy,
@@ -569,26 +634,27 @@ class ForecastEngine:
             if payload is None:
                 continue
 
-            sub_observations = payload.get("rawObservations")
-            if isinstance(sub_observations, list) and sub_observations:
-                for obs in sub_observations:
-                    if not isinstance(obs, dict) or not obs.get("source"):
-                        continue
+            if not payload.get("rawObservationsManaged"):
+                sub_observations = payload.get("rawObservations")
+                if isinstance(sub_observations, list) and sub_observations:
+                    for obs in sub_observations:
+                        if not isinstance(obs, dict) or not obs.get("source"):
+                            continue
+                        save_raw_observation(
+                            source=str(obs["source"]),
+                            spot_id=spot.id,
+                            fetched_at=now_ms,
+                            valid_time=str(obs.get("validTime") or payload.get("validTime") or valid_time_iso),
+                            payload=obs.get("payload", obs),
+                        )
+                else:
                     save_raw_observation(
-                        source=str(obs["source"]),
+                        source=connector.name,
                         spot_id=spot.id,
                         fetched_at=now_ms,
-                        valid_time=str(obs.get("validTime") or payload.get("validTime") or valid_time_iso),
-                        payload=obs.get("payload", obs),
+                        valid_time=str(payload.get("validTime") or valid_time_iso),
+                        payload=payload,
                     )
-            else:
-                save_raw_observation(
-                    source=connector.name,
-                    spot_id=spot.id,
-                    fetched_at=now_ms,
-                    valid_time=str(payload.get("validTime") or valid_time_iso),
-                    payload=payload,
-                )
 
             valid_results.append((connector, payload))
 

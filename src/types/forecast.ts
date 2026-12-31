@@ -70,6 +70,8 @@ export interface ForecastSlot {
   pressureTrend: PressureTrend;
   /** Interpolated tide height in meters at this exact slot hour */
   tideHeight: number;
+  /** Astronomical tide height in meters before barometric adjustment */
+  astronomicalTideHeight?: number | null;
 }
 
 export interface TideExtreme {
@@ -81,6 +83,10 @@ export interface TideExtreme {
   /** Height in meters */
   height: number;
   dayIndex: number;
+  /** Astronomical height in meters before barometric adjustment */
+  astronomicalHeight?: number | null;
+  /** Whether inverse-barometer correction was applied */
+  barometricAdjusted?: boolean | null;
 }
 
 export interface TideSample {
@@ -88,6 +94,10 @@ export interface TideSample {
   hoursFromStart: number;
   /** Tide height in meters */
   height: number;
+  /** Astronomical height in meters before barometric adjustment */
+  astronomicalHeight?: number | null;
+  /** Whether inverse-barometer correction was applied */
+  barometricAdjusted?: boolean | null;
 }
 
 export interface ForecastDaySummary {
@@ -115,6 +125,7 @@ export interface ForecastDaySummary {
 
 export type ForecastDataSource = 'live' | 'cache' | 'offline-cache' | 'fallback';
 export type ForecastProvider = 'self-hosted' | 'open-meteo' | 'mock';
+export type TideSource = 'ihm' | 'astronomical';
 
 export interface SpotForecast {
   spot: Spot;
@@ -125,6 +136,10 @@ export interface SpotForecast {
   source: ForecastDataSource;
   /** Data provider that produced this forecast */
   provider?: ForecastProvider;
+  /** Origin of tide curve and extremes */
+  tideSource?: TideSource | null;
+  /** Whether inverse-barometer correction was applied to tide heights */
+  barometricAdjusted?: boolean | null;
   /** Active upstream connectors reported by the self-hosted backend */
   sourcesUsed?: string[];
   days: ForecastDaySummary[];

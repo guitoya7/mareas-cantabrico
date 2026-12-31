@@ -110,6 +110,44 @@ def save_raw_observation(
         conn.close()
 
 
+def get_latest_raw_observation(
+    source: str,
+    spot_id: str,
+    valid_time: str,
+    *,
+    max_age_ms: Optional[int] = None,
+    now_ms: Optional[int] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Recupera la última observación cruda para (source, spot_id, valid_time) si no ha expirado."""
+    try:
+        conn = get_connection(db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT fetched_at, payload_json
+                FROM raw_observations
+                WHERE source = ? AND spot_id = ? AND valid_time = ?
+                ORDER BY fetched_at DESC, id DESC
+                LIMIT 1
+                """,
+                (source, spot_id, valid_time),
+            ).fetchone()
+            if row is None:
+                return None
+            fetched_at = int(row["fetched_at"])
+            if max_age_ms is not None:
+                ref_now = int(time.time() * 1000) if now_ms is None else now_ms
+                if (ref_now - fetched_at) >= max_age_ms:
+                    return None
+            payload = json.loads(row["payload_json"])
+            return {"fetchedAt": fetched_at, "payload": payload}
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+
+
 def save_spot_forecast(
     spot_id: str,
     generated_at: int,

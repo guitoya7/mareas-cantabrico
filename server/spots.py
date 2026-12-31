@@ -23,6 +23,9 @@ SPOTS: list[Spot] = [
         aemet_ine="33074",
         aemet_cap_area="63",
         aemet_coastal_zone="litoral_occidental_asturiano",
+        ihm_port_id="9",
+        ihm_port_name="Navia",
+        ihm_offset_min=-4,
     ),
     Spot(
         id="navia-frejulfe",
@@ -42,6 +45,9 @@ SPOTS: list[Spot] = [
         aemet_ine="33041",
         aemet_cap_area="63",
         aemet_coastal_zone="litoral_occidental_asturiano",
+        ihm_port_id="9",
+        ihm_port_name="Navia",
+        ihm_offset_min=0,
     ),
     Spot(
         id="tapia",
@@ -61,6 +67,9 @@ SPOTS: list[Spot] = [
         aemet_ine="33070",
         aemet_cap_area="63",
         aemet_coastal_zone="litoral_occidental_asturiano",
+        ihm_port_id="10",
+        ihm_port_name="Tapia",
+        ihm_offset_min=0,
     ),
     Spot(
         id="ria-eo-castropol",
@@ -80,6 +89,9 @@ SPOTS: list[Spot] = [
         aemet_ine="33017",
         aemet_cap_area="63",
         aemet_coastal_zone="litoral_occidental_asturiano",
+        ihm_port_id="11",
+        ihm_port_name="Ribadeo",
+        ihm_offset_min=4,
     ),
     Spot(
         id="ribadeo-catedrais",
@@ -99,6 +111,9 @@ SPOTS: list[Spot] = [
         aemet_ine="27051",
         aemet_cap_area="71",
         aemet_coastal_zone="a_marina_lugo",
+        ihm_port_id="11",
+        ihm_port_name="Ribadeo",
+        ihm_offset_min=0,
     ),
     Spot(
         id="foz",
@@ -118,6 +133,9 @@ SPOTS: list[Spot] = [
         aemet_ine="27019",
         aemet_cap_area="71",
         aemet_coastal_zone="a_marina_lugo",
+        ihm_port_id="12",
+        ihm_port_name="Foz",
+        ihm_offset_min=0,
     ),
     Spot(
         id="burela",
@@ -137,6 +155,9 @@ SPOTS: list[Spot] = [
         aemet_ine="27902",
         aemet_cap_area="71",
         aemet_coastal_zone="a_marina_lugo",
+        ihm_port_id="13",
+        ihm_port_name="Burela",
+        ihm_offset_min=0,
     ),
     Spot(
         id="viveiro-covas",
@@ -156,10 +177,59 @@ SPOTS: list[Spot] = [
         aemet_ine="27066",
         aemet_cap_area="71",
         aemet_coastal_zone="a_marina_lugo",
+        ihm_port_id="15",
+        ihm_port_name="Cillero (Ría de Viveiro)",
+        ihm_offset_min=0,
     ),
 ]
 
 SPOTS_BY_ID: dict[str, Spot] = {spot.id: spot for spot in SPOTS}
+
+# Puertos oficiales verificados en la API del IHM (getmarea?request=getlist&format=json)
+IHM_PORTS: dict[str, dict[str, object]] = {
+    "9": {
+        "id": "9",
+        "code": "navia",
+        "name": "Navia",
+        "lat": 43.541667,
+        "lon": -6.725000,
+    },
+    "10": {
+        "id": "10",
+        "code": "tapia",
+        "name": "Tapia",
+        "lat": 43.571667,
+        "lon": -6.945000,
+    },
+    "11": {
+        "id": "11",
+        "code": "ribadeo",
+        "name": "Ribadeo",
+        "lat": 43.533333,
+        "lon": -7.036667,
+    },
+    "12": {
+        "id": "12",
+        "code": "foz",
+        "name": "Foz",
+        "lat": 43.565000,
+        "lon": -7.255000,
+    },
+    "13": {
+        "id": "13",
+        "code": "burela",
+        "name": "Burela",
+        "lat": 43.656667,
+        "lon": -7.348333,
+    },
+    "15": {
+        "id": "15",
+        "code": "cillero",
+        "name": "Cillero (Ría de Viveiro)",
+        "lat": 43.678333,
+        "lon": -7.598333,
+    },
+}
 
 # Estaciones de referencia de Puertos del Estado (Portus)
 REDEXT_BUOYS: dict[str, dict[str, object]] = {

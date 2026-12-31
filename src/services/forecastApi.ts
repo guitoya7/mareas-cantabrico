@@ -7,6 +7,8 @@ import type {
   Spot,
   SpotForecast,
   SpotId,
+  TideExtreme,
+  TideSample,
 } from '../types/forecast';
 import { defaultTideService, type TideService } from './tideService';
 
@@ -448,6 +450,7 @@ function transformOpenMeteoToSpotForecast(
     fetchedAt,
     source: 'live',
     provider: 'open-meteo',
+    tideSource: 'astronomical',
     days,
     slots,
     tideSamples: tideSeries.samples,
@@ -488,6 +491,55 @@ function isValidSelfHostedSlot(slot: unknown): slot is ForecastSlot {
   );
 }
 
+function isValidTideSample(sample: unknown): sample is TideSample {
+  if (!sample || typeof sample !== 'object') return false;
+  const candidate = sample as Record<string, unknown>;
+  return (
+    isValidNum(candidate.hoursFromStart as number) &&
+    isValidNum(candidate.height as number)
+  );
+}
+
+function isValidTideExtreme(extreme: unknown): extreme is TideExtreme {
+  if (!extreme || typeof extreme !== 'object') return false;
+  const candidate = extreme as Record<string, unknown>;
+  return (
+    (candidate.type === 'high' || candidate.type === 'low') &&
+    isValidNum(candidate.hoursFromStart as number) &&
+    isValidNum(candidate.height as number) &&
+    typeof candidate.timeLabel === 'string' &&
+    candidate.timeLabel.trim().length > 0
+  );
+}
+
+function interpolateTideFromSamples(samples: TideSample[], hoursFromStart: number): number {
+  if (samples.length === 0) return 0;
+  const first = samples[0];
+  if (hoursFromStart <= first.hoursFromStart) return first.height;
+  const last = samples[samples.length - 1];
+  if (hoursFromStart >= last.hoursFromStart) return last.height;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const s0 = samples[i];
+    const s1 = samples[i + 1];
+    if (hoursFromStart >= s0.hoursFromStart && hoursFromStart <= s1.hoursFromStart) {
+      const span = s1.hoursFromStart - s0.hoursFromStart;
+      if (span <= 0) return s0.height;
+      const frac = (hoursFromStart - s0.hoursFromStart) / span;
+      return Math.round((s0.height + (s1.height - s0.height) * frac) * 100) / 100;
+    }
+  }
+  return last.height;
+}
+
+function calculateTideCoeffForDay(tideSamples: TideSample[], dayIndex: number): number {
+  const dayTides = tideSamples
+    .filter((t) => t.hoursFromStart >= dayIndex * 24 && t.hoursFromStart < (dayIndex + 1) * 24)
+    .map((t) => (isValidNum(t.astronomicalHeight) ? t.astronomicalHeight : t.height));
+  const tideRange = dayTides.length ? Math.max(...dayTides) - Math.min(...dayTides) : 2.8;
+  return Math.round(clamp((tideRange / 4.15) * 100, 34, 108));
+}
+
 function buildDaysFromSlots(
   slots: ForecastSlot[],
   startDate: Date,
@@ -514,12 +566,7 @@ function buildDaysFromSlots(
     const maxPower = Math.max(...daySlots.map((s) => s.wavePower));
     const avgPeriod = Math.round(daySlots.reduce((acc, s) => acc + s.wavePeriod, 0) / daySlots.length);
 
-    const dayTides = tideSamples
-      .filter((t) => t.hoursFromStart >= dayIndex * 24 && t.hoursFromStart < (dayIndex + 1) * 24)
-      .map((t) => t.height);
-    const tideRange = dayTides.length ? Math.max(...dayTides) - Math.min(...dayTides) : 2.8;
-    const tideCoeff = Math.round(clamp((tideRange / 4.15) * 100, 34, 108));
-
+    const tideCoeff = calculateTideCoeffForDay(tideSamples, dayIndex);
     const reliability: ReliabilityLevel = dayIndex <= 2 ? 'high' : dayIndex <= 6 ? 'medium' : 'low';
 
     days.push({
@@ -545,8 +592,9 @@ function buildDaysFromSlots(
 }
 
 /**
- * Validates and normalizes a response from the self-hosted backend, completing
- * tide data with local `tideService` when omitted by the server.
+ * Validates and normalizes a response from the self-hosted backend, using official
+ * server tides directly when both `tideSamples` and `tideExtremes` are non-empty,
+ * and falling back to local `tideService` otherwise.
  */
 function normalizeSelfHostedForecast(
   spot: Spot,
@@ -564,33 +612,66 @@ function normalizeSelfHostedForecast(
   const startDate = parseLocalDateKey(payload.slots[0].dateKey);
   const totalDays = Math.max(1, Math.ceil(payload.slots.length / SLOTS_PER_DAY));
 
-  const hasTideSamples = Array.isArray(payload.tideSamples) && payload.tideSamples.length > 0;
-  const hasTideExtremes = Array.isArray(payload.tideExtremes) && payload.tideExtremes.length > 0;
-  const missingSlotTide = payload.slots.some((slot) => !isValidNum(slot.tideHeight));
+  const hasTideSamples =
+    Array.isArray(payload.tideSamples) &&
+    payload.tideSamples.length > 0 &&
+    payload.tideSamples.every(isValidTideSample);
+  const hasTideExtremes =
+    Array.isArray(payload.tideExtremes) &&
+    payload.tideExtremes.length > 0 &&
+    payload.tideExtremes.every(isValidTideExtreme);
+  const hasServerTides = hasTideSamples && hasTideExtremes;
 
-  const fallbackTides =
-    !hasTideSamples || !hasTideExtremes || missingSlotTide
-      ? tideService.getTidesForSpot(spot, startDate, totalDays)
-      : null;
+  const fallbackTides = hasServerTides
+    ? null
+    : tideService.getTidesForSpot(spot, startDate, totalDays);
+
+  const tideSamples = hasServerTides ? payload.tideSamples! : fallbackTides!.samples;
+  const tideExtremes = hasServerTides ? payload.tideExtremes! : fallbackTides!.extremes;
 
   const slots: ForecastSlot[] = payload.slots.map((slot, idx) => ({
     ...slot,
     index: isValidNum(slot.index) ? slot.index : idx,
-    tideHeight: isValidNum(slot.tideHeight)
-      ? slot.tideHeight
+    tideHeight: hasServerTides
+      ? isValidNum(slot.tideHeight)
+        ? slot.tideHeight
+        : interpolateTideFromSamples(tideSamples, slot.hoursFromStart)
       : fallbackTides!.evaluateAtHour(slot.hoursFromStart),
+    ...(!hasServerTides ? { astronomicalTideHeight: null } : {}),
   }));
 
-  const tideSamples = hasTideSamples ? payload.tideSamples! : fallbackTides!.samples;
-  const tideExtremes = hasTideExtremes ? payload.tideExtremes! : fallbackTides!.extremes;
-  const days =
-    Array.isArray(payload.days) && payload.days.length > 0
+  const slotsByIndex = new Map<number, ForecastSlot>(slots.map((s) => [s.index, s]));
+
+  let days: ForecastDaySummary[];
+  if (Array.isArray(payload.days) && payload.days.length > 0) {
+    days = hasServerTides
       ? payload.days
-      : buildDaysFromSlots(slots, startDate, tideSamples);
+      : payload.days.map((day) => ({
+          ...day,
+          tideCoeff: calculateTideCoeffForDay(tideSamples, day.dayIndex),
+          slots: Array.isArray(day.slots)
+            ? day.slots.map((ds) => slotsByIndex.get(ds.index) ?? ds)
+            : slots.filter((s) => s.dayIndex === day.dayIndex),
+        }));
+  } else {
+    days = buildDaysFromSlots(slots, startDate, tideSamples);
+  }
 
   const sourcesUsed = Array.isArray(payload.sourcesUsed)
     ? payload.sourcesUsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : undefined;
+
+  const tideSource: SpotForecast['tideSource'] = hasServerTides
+    ? payload.tideSource === 'ihm' || payload.tideSource === 'astronomical'
+      ? payload.tideSource
+      : 'ihm'
+    : 'astronomical';
+
+  const barometricAdjusted = hasServerTides
+    ? typeof payload.barometricAdjusted === 'boolean'
+      ? payload.barometricAdjusted
+      : undefined
+    : false;
 
   return {
     spot,
@@ -598,6 +679,8 @@ function normalizeSelfHostedForecast(
     fetchedAt,
     source: 'live',
     provider: 'self-hosted',
+    tideSource,
+    ...(barometricAdjusted !== undefined ? { barometricAdjusted } : {}),
     sourcesUsed,
     days,
     slots,

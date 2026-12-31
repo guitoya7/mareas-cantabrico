@@ -5,6 +5,7 @@ from server.connectors.base import BaseConnector, ConnectorPayload
 from server.connectors.copernicus_ibi import CopernicusIbiConnector
 from server.connectors.dwd_icon_eu import DwdIconEuConnector
 from server.connectors.ecmwf_opendata import EcmwfOpenDataConnector
+from server.connectors.ihm_tides import IhmTidesConnector
 from server.connectors.meteofrance import MeteoFranceConnector
 from server.connectors.meteogalicia import MeteoGaliciaConnector
 from server.connectors.noaa_gfs import NoaaGfsConnector
@@ -17,6 +18,7 @@ __all__ = [
     "CopernicusIbiConnector",
     "DwdIconEuConnector",
     "EcmwfOpenDataConnector",
+    "IhmTidesConnector",
     "MeteoFranceConnector",
     "MeteoGaliciaConnector",
     "NoaaGfsConnector",

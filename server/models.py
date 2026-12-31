@@ -39,6 +39,9 @@ class Spot(BaseModel):
     aemet_ine: Optional[str] = None
     aemet_cap_area: Optional[str] = None
     aemet_coastal_zone: Optional[str] = None
+    ihm_port_id: Optional[str] = None
+    ihm_port_name: Optional[str] = None
+    ihm_offset_min: int = 0
 
 
 class ForecastSlot(BaseModel):
@@ -58,6 +61,7 @@ class ForecastSlot(BaseModel):
     pressure: float
     pressureTrend: PressureTrend
     tideHeight: float
+    astronomicalTideHeight: float | None = None
     swellHeight: float | None = None
     swellPeriod: float | None = None
     swellDirection: int | None = None
@@ -77,11 +81,15 @@ class TideExtreme(BaseModel):
     timeLabel: str
     height: float
     dayIndex: int
+    astronomicalHeight: float | None = None
+    barometricAdjusted: bool | None = None
 
 
 class TideSample(BaseModel):
     hoursFromStart: float
     height: float
+    astronomicalHeight: float | None = None
+    barometricAdjusted: bool | None = None
 
 
 class ForecastDaySummary(BaseModel):
@@ -121,6 +129,8 @@ class SpotForecast(BaseModel):
     slots: list[ForecastSlot]
     tideSamples: list[TideSample]
     tideExtremes: list[TideExtreme]
+    tideSource: Literal["ihm", "astronomical"] | None = None
+    barometricAdjusted: bool | None = None
     sourcesUsed: Optional[list[str]] = None
     serverGeneratedAt: Optional[int] = None
     realtimeBuoy: Optional[RealtimeBuoy] = None
