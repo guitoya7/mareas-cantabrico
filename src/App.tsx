@@ -407,45 +407,46 @@ export function App() {
     showActiveBgImage;
 
   return (
-    <div className="relative isolate min-h-screen">
-      {/* Dynamic Port Background Layer (clean top third -> deep dark ocean at table) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#070E1A]"
-      >
-        <div className="relative mx-auto h-full w-full max-w-md overflow-hidden">
-          {showPreviousBgImage && (
-            <img
-              src={previousBgSrc!}
-              alt=""
-              className="absolute inset-0 h-full w-full object-cover object-top"
-            />
-          )}
-          {showActiveBgImage && (
-            <img
-              key={activeBgSrc}
-              ref={handleBgRef}
-              src={activeBgSrc}
-              alt=""
-              loading="eager"
-              decoding="async"
-              onLoad={handleBgLoad}
-              onError={handleBgError}
-              className={`absolute inset-0 h-full w-full object-cover object-top transition-opacity duration-500 ${
-                loadedBgSrcs[activeBgSrc] ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#070E1A]/25 via-[#070E1A]/75 to-[#070E1A]" />
-        </div>
-      </div>
-
-      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-white/10 bg-transparent pb-24 shadow-2xl shadow-black/70">
-        {/* 1. Panoramic Port Showcase (min-h-[210px]: transparent Header on top + clean harbor view + compact coastal weather line) */}
+    <div className="min-h-screen bg-[#070E1A]">
+      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-white/10 bg-[#070E1A] pb-24 shadow-2xl shadow-black/70">
+        {/* 1. Panoramic Port Banner (h-[290px] sm:h-[330px], center_38% framing, edge-only gradients) */}
         <section
           aria-label="Panorámica del puerto y tiempo en costa"
-          className="relative z-20 flex min-h-[210px] flex-col justify-between"
+          className="relative flex h-[290px] w-full flex-col justify-between sm:h-[330px]"
         >
+          {/* Clipped background image & edge gradients at z-0 so Hero (-mt-5 z-10) paints above */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-[#070E1A]"
+          >
+            {showPreviousBgImage && (
+              <img
+                src={previousBgSrc!}
+                alt=""
+                className="absolute inset-0 h-full w-full object-cover object-[center_38%]"
+              />
+            )}
+            {showActiveBgImage && (
+              <img
+                key={activeBgSrc}
+                ref={handleBgRef}
+                src={activeBgSrc}
+                alt=""
+                loading="eager"
+                decoding="async"
+                onLoad={handleBgLoad}
+                onError={handleBgError}
+                className={`absolute inset-0 h-full w-full object-cover object-[center_38%] transition-opacity duration-500 ${
+                  loadedBgSrcs[activeBgSrc] ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+            )}
+            {/* Top edge gradient for Header readability without darkening center */}
+            <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-[#070E1A]/70 via-transparent to-transparent" />
+            {/* Bottom edge gradient for seamless blend into #070E1A content */}
+            <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#070E1A] via-[#070E1A]/45 to-transparent" />
+          </div>
+
           <Header
             spots={SPOTS}
             selectedSpot={forecast.spot}
@@ -462,9 +463,9 @@ export function App() {
             onRefresh={handleManualRefresh}
           />
 
-          {/* Compact Coastal Weather Strip at bottom of the panoramic window */}
-          <div className="px-3 pb-2.5 pt-10">
-            <div className="inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-full border border-white/15 bg-[#070E1A]/50 px-3 py-1.5 text-[11.5px] text-slate-100 shadow-lg shadow-black/30 backdrop-blur-md">
+          {/* Compact Coastal Weather Pill in bottom-left corner of the banner */}
+          <div className="relative z-10 px-3 pb-7">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-full border border-white/15 bg-[#070E1A]/55 px-3 py-1.5 text-[11.5px] text-slate-100 shadow-lg shadow-black/30 backdrop-blur-md">
               <span className="inline-flex items-center gap-1.5">
                 <WeatherIcon
                   code={panoWeatherCode}
@@ -507,8 +508,13 @@ export function App() {
         {/* Active AEMET Coastal Alerts Banner (0 px when empty) */}
         <CoastalAlertBanner alerts={forecast.coastalAlerts} />
 
-        {/* 2. Selected-Day Glass Hero Card (Date + Verdict + Reliability + 4 Large KPIs) */}
-        <section aria-label="Resumen del día seleccionado" className="px-3 pb-1">
+        {/* 2. Selected-Day Glass Hero Card (starts below port banner with subtle -mt-5 blend) */}
+        <section
+          aria-label="Resumen del día seleccionado"
+          className={`relative z-10 px-3 pb-1 ${
+            forecast.coastalAlerts && forecast.coastalAlerts.length > 0 ? 'mt-2' : '-mt-5'
+          }`}
+        >
           <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#0B1120]/55 shadow-lg shadow-black/30 backdrop-blur-md">
             {/* Subtle top sea-state accent hairline */}
             <span className={`absolute inset-x-0 top-0 h-[2.5px] ${activeTl.bar}`} />
