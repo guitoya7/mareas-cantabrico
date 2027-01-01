@@ -257,6 +257,111 @@ def _opt_deg_int(value: Any) -> Optional[int]:
     return int(round(((fval % 360.0) + 360.0) % 360.0)) % 360
 
 
+_WEATHER_SEVERITY: dict[str, int] = {
+    "clear": 0,
+    "partly-cloudy": 1,
+    "cloudy": 2,
+    "rain": 3,
+    "heavy-rain": 4,
+    "storm": 5,
+}
+
+
+def kelvin_to_celsius(value: Any) -> Optional[float]:
+    """Convierte temperatura a °C (si el valor es > 150 se interpreta en Kelvin: K - 273.15)."""
+    if value is None:
+        return None
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    temp_c = fval - 273.15 if fval > 150.0 else fval
+    if not (-50.0 <= temp_c <= 60.0):
+        return None
+    return round(temp_c, 1)
+
+
+def derive_weather_code(
+    precipitation_mm: Optional[float],
+    cloud_cover: Optional[float | int],
+    wind_gust: Optional[float] = None,
+) -> Optional[str]:
+    """Deriva el estado del cielo por tramo de 3h a partir de lluvia, nubosidad y rachas.
+
+    Devuelve ``None`` si no hay datos ni de precipitación ni de nubosidad.
+    """
+    precip: Optional[float] = None
+    if precipitation_mm is not None:
+        try:
+            p_f = float(precipitation_mm)
+            if math.isfinite(p_f):
+                precip = max(0.0, p_f)
+        except (TypeError, ValueError):
+            precip = None
+
+    clouds: Optional[float] = None
+    if cloud_cover is not None:
+        try:
+            c_f = float(cloud_cover)
+            if math.isfinite(c_f):
+                clouds = max(0.0, min(100.0, c_f))
+        except (TypeError, ValueError):
+            clouds = None
+
+    if precip is None and clouds is None:
+        return None
+
+    gust = 0.0
+    if wind_gust is not None:
+        try:
+            g_f = float(wind_gust)
+            if math.isfinite(g_f):
+                gust = g_f
+        except (TypeError, ValueError):
+            gust = 0.0
+
+    eff_precip = precip if precip is not None else 0.0
+    if eff_precip >= 6.0 or (eff_precip >= 2.0 and gust >= 65.0):
+        return "storm"
+    if eff_precip >= 3.0:
+        return "heavy-rain"
+    if eff_precip >= 0.3:
+        return "rain"
+    if clouds is not None:
+        if clouds >= 75.0:
+            return "cloudy"
+        if clouds >= 30.0:
+            return "partly-cloudy"
+    return "clear"
+
+
+def derive_daily_weather_code(day_slots: list[dict[str, Any]]) -> Optional[str]:
+    """Determina el estado del cielo dominante del día.
+
+    Prioriza lluvia/tormenta si existe precipitación relevante en horario diurno
+    (o en el conjunto del día si solo hay tramos nocturnos). En ausencia de lluvia
+    diurna selecciona el estado más frecuente desempatando por mayor nubosidad.
+    """
+    coded_slots = [s for s in day_slots if s.get("weatherCode") in _WEATHER_SEVERITY]
+    if not coded_slots:
+        return None
+
+    daytime_slots = [s for s in coded_slots if not bool(s.get("isNight", False))]
+    ref_slots = daytime_slots if daytime_slots else coded_slots
+
+    ref_codes = [str(s["weatherCode"]) for s in ref_slots]
+    for precip_code in ("storm", "heavy-rain", "rain"):
+        if precip_code in ref_codes:
+            return precip_code
+
+    counts: dict[str, int] = {}
+    for code in ref_codes:
+        counts[code] = counts.get(code, 0) + 1
+    return max(counts.keys(), key=lambda c: (counts[c], _WEATHER_SEVERITY.get(c, 0)))
+
+
 def apply_buoy_nowcasting(
     slots: list[dict[str, Any]],
     realtime_buoy: Optional[dict[str, Any]],
@@ -483,6 +588,18 @@ def _build_day_summaries(
             mean_wave_m=mean_wave_m,
         )
 
+        air_temps = [float(s["airTemp"]) for s in day_slots if s.get("airTemp") is not None]
+        temp_min = round(min(air_temps), 1) if air_temps else None
+        temp_max = round(max(air_temps), 1) if air_temps else None
+
+        precip_vals = [
+            max(0.0, float(s["precipitationMm"]))
+            for s in day_slots
+            if s.get("precipitationMm") is not None
+        ]
+        precipitation_sum_mm = round(sum(precip_vals), 2) if precip_vals else None
+        daily_weather_code = derive_daily_weather_code(day_slots)
+
         days.append(
             {
                 "dayIndex": day_index,
@@ -505,6 +622,10 @@ def _build_day_summaries(
                     "waveSpreadM": wave_spread_m,
                     "modelsCount": models_count,
                 },
+                "tempMin": temp_min,
+                "tempMax": temp_max,
+                "precipitationSumMm": precipitation_sum_mm,
+                "weatherCode": daily_weather_code,
                 "slots": day_slots,
             }
         )
@@ -586,6 +707,7 @@ class ForecastEngine:
         wave_blend_by_index: dict[int, dict[str, list[tuple[str, float, float]]]] = {}
         wind_blend_by_index: dict[int, dict[str, list[tuple[str, float, float]]]] = {}
         pressure_blend_by_index: dict[int, list[tuple[str, float, float]]] = {}
+        weather_blend_by_index: dict[int, dict[str, list[tuple[str, float, float]]]] = {}
         fallback_models_by_index: dict[int, set[str]] = {}
         sources_used: list[str] = []
         tide_samples: list[dict[str, Any]] = []
@@ -633,6 +755,10 @@ class ForecastEngine:
                     {"windSpeed": [], "windGust": [], "windDirection": []},
                 )
                 pressure_bucket = pressure_blend_by_index.setdefault(slot_index, [])
+                weather_bucket = weather_blend_by_index.setdefault(
+                    slot_index,
+                    {"airTemp": [], "precipitationMm": [], "cloudCover": []},
+                )
 
                 for key, value in slot_data.items():
                     if value is None:
@@ -678,6 +804,35 @@ class ForecastEngine:
                             contributed = True
                             slot_has_metric = True
                             target.setdefault(key, fval)
+                    elif key == "airTemp":
+                        temp_c = kelvin_to_celsius(value)
+                        if temp_c is not None:
+                            weather_bucket["airTemp"].append((connector.name, temp_c, weight))
+                            contributed = True
+                            slot_has_metric = True
+                            target.setdefault("airTemp", temp_c)
+                    elif key == "precipitationMm":
+                        try:
+                            fval = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(fval):
+                            clamped_p = max(0.0, fval)
+                            weather_bucket["precipitationMm"].append((connector.name, clamped_p, weight))
+                            contributed = True
+                            slot_has_metric = True
+                            target.setdefault("precipitationMm", round(clamped_p, 2))
+                    elif key == "cloudCover":
+                        try:
+                            fval = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(fval):
+                            clamped_c = max(0.0, min(100.0, fval))
+                            weather_bucket["cloudCover"].append((connector.name, clamped_c, weight))
+                            contributed = True
+                            slot_has_metric = True
+                            target.setdefault("cloudCover", int(round(clamped_c)))
                     elif key not in target:
                         target[key] = value
                         contributed = True
@@ -794,6 +949,30 @@ class ForecastEngine:
                 if avg is not None:
                     target["pressure"] = round(avg, 1)
 
+        # Aplicar combinación ponderada de tiempo en costa (temperatura, precipitación, nubosidad)
+        for idx, bucket in weather_blend_by_index.items():
+            target = merged_slots_by_index.get(idx)
+            if target is None:
+                continue
+            if bucket["airTemp"]:
+                vals = [v for _, v, _ in bucket["airTemp"]]
+                wts = [w for _, _, w in bucket["airTemp"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["airTemp"] = round(avg, 1)
+            if bucket["precipitationMm"]:
+                vals = [v for _, v, _ in bucket["precipitationMm"]]
+                wts = [w for _, _, w in bucket["precipitationMm"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["precipitationMm"] = round(max(0.0, avg), 2)
+            if bucket["cloudCover"]:
+                vals = [v for _, v, _ in bucket["cloudCover"]]
+                wts = [w for _, _, w in bucket["cloudCover"]]
+                avg = weighted_average(vals, wts)
+                if avg is not None:
+                    target["cloudCover"] = int(round(max(0.0, min(100.0, avg))))
+
         # Normalizar y completar campos derivados (wavePower, pressureTrend, isNight, etc.)
         last_wave_height = 0.0
         last_wave_period = 0.0
@@ -861,6 +1040,13 @@ class ForecastEngine:
             tide_height = round(float(raw.get("tideHeight", 0.0)), 2)
             is_night = bool(raw["isNight"]) if "isNight" in raw else is_coastal_night(month_num, hour)
 
+            air_temp = kelvin_to_celsius(raw.get("airTemp"))
+            raw_precip = _opt_float(raw.get("precipitationMm"), 2)
+            precipitation_mm = round(max(0.0, raw_precip), 2) if raw_precip is not None else None
+            raw_cloud = _opt_float(raw.get("cloudCover"), 0)
+            cloud_cover = int(round(max(0.0, min(100.0, raw_cloud)))) if raw_cloud is not None else None
+            weather_code = derive_weather_code(precipitation_mm, cloud_cover, wind_gust)
+
             ordered_slots.append(
                 {
                     "index": idx,
@@ -891,6 +1077,10 @@ class ForecastEngine:
                     "waterTemp": _opt_float(raw.get("waterTemp"), 2),
                     "currentSpeed": _opt_float(raw.get("currentSpeed"), 2),
                     "currentDirection": _opt_deg_int(raw.get("currentDirection")),
+                    "airTemp": air_temp,
+                    "precipitationMm": precipitation_mm,
+                    "cloudCover": cloud_cover,
+                    "weatherCode": weather_code,
                 }
             )
 

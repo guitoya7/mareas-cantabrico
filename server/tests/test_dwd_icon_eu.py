@@ -234,12 +234,13 @@ def test_v1_run_fallback_and_only_3h_steps_downloaded(
                 200,
                 text=_v1_runs_html(["2026-12-31T00:00", "2026-12-31T03:00", "2026-12-31T06:00"]),
             )
-        if "/2026-12-31T06:00/s/" in path or "/2026-12-31T06%3A00/s/" in path:
-            if path.endswith("/s/"):
-                return httpx.Response(200, text=_v1_steps_html(incomplete_steps))
-        if "/2026-12-31T00:00/s/" in path or "/2026-12-31T00%3A00/s/" in path:
-            if path.endswith("/s/"):
-                return httpx.Response(200, text=_v1_steps_html(full_hourly_steps))
+        if any(f"/{p}/" in path for p in ("U_10M", "V_10M", "VMAX_10M", "PMSL")):
+            if "/2026-12-31T06:00/s/" in path or "/2026-12-31T06%3A00/s/" in path:
+                if path.endswith("/s/"):
+                    return httpx.Response(200, text=_v1_steps_html(incomplete_steps))
+            if "/2026-12-31T00:00/s/" in path or "/2026-12-31T00%3A00/s/" in path:
+                if path.endswith("/s/"):
+                    return httpx.Response(200, text=_v1_steps_html(full_hourly_steps))
         if path.endswith("/CLAT/r/2026-12-31T00:00/s/PT000H00M.grib2") or "/CLAT/" in path and path.endswith(".grib2"):
             return httpx.Response(200, content=b"CLAT")
         if "/CLON/" in path and path.endswith(".grib2"):
@@ -424,7 +425,7 @@ def test_engine_and_api_consensus_wind_pressure_120h(
         path = request.url.path
         if path.endswith("/U_10M/r/") or path.endswith("/CLAT/r/"):
             return httpx.Response(200, text=_v1_runs_html(["2026-12-31T00:00"]))
-        if path.endswith("/s/"):
+        if path.endswith("/s/") and any(f"/{p}/" in path for p in ("U_10M", "V_10M", "VMAX_10M", "PMSL")):
             return httpx.Response(200, text=_v1_steps_html(steps))
         if "/CLAT/" in path and path.endswith(".grib2"):
             return httpx.Response(200, content=b"CLAT")

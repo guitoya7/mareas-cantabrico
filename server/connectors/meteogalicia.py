@@ -130,6 +130,32 @@ def _normalize_degrees(deg: float) -> float:
     return round(((deg % 360.0) + 360.0) % 360.0, 1)
 
 
+def _kelvin_to_celsius(val: float) -> Optional[float]:
+    """Convierte temperatura a °C (si > 150 se interpreta como Kelvin: K - 273.15)."""
+    temp_c = val - 273.15 if val > 150.0 else val
+    if not (-50.0 <= temp_c <= 60.0):
+        return None
+    return round(temp_c, 1)
+
+
+def _precip_to_mm(val: float, unit: str) -> Optional[float]:
+    """Normaliza precipitación a mm (>= 0.0)."""
+    mm = val * 1000.0 if unit in {"m", "meter", "meters"} else val
+    if mm < 0.0:
+        mm = 0.0
+    if mm > 500.0:
+        return None
+    return round(mm, 2)
+
+
+def _cloud_to_pct(val: float, unit: str) -> int:
+    """Normaliza nubosidad total a porcentaje entero [0, 100]."""
+    pct = val
+    if "%" not in unit and (unit in {"1", "fraction", "(0 - 1)", "0-1"} or (not unit and 0.0 <= val <= 1.0)):
+        pct = val * 100.0
+    return int(round(max(0.0, min(100.0, pct))))
+
+
 def _is_valid_pressure(hpa: Optional[float]) -> bool:
     return hpa is not None and 850.0 <= hpa <= 1080.0
 
@@ -156,9 +182,9 @@ def _build_candidate_run_stamps(now_utc: Optional[datetime] = None) -> list[tupl
 
 
 def parse_wrf_ncss_csv(csv_text: str) -> dict[str, dict[str, float]]:
-    """Parsea una respuesta CSV de THREDDS NCSS para WRF (viento y presión).
+    """Parsea una respuesta CSV de THREDDS NCSS para WRF (viento, presión y tiempo costero).
 
-    Devuelve un diccionario ``iso_madrid_hour -> {windSpeed, windGust?, windDirection, pressure}``.
+    Devuelve un diccionario ``iso_madrid_hour -> {windSpeed, windGust?, windDirection, pressure, airTemp?, precipitationMm?, cloudCover?}``.
     """
     rows_out: dict[str, dict[str, float]] = {}
     reader = csv.DictReader(io.StringIO(csv_text.strip()))
@@ -177,6 +203,10 @@ def parse_wrf_ncss_csv(csv_text: str) -> dict[str, dict[str, float]]:
             break
     if time_col is None:
         return rows_out
+
+    temp_key = next((k for k in ("temp", "t2m", "2t", "t2", "temperature") if k in col_map), None)
+    prec_key = next((k for k in ("prec", "tp", "precipitation", "precipitation_amount", "rain") if k in col_map), None)
+    cloud_key = next((k for k in ("cft", "clct", "tcc", "cloud_area_fraction", "cloud_cover", "cloudcover") if k in col_map), None)
 
     for row in reader:
         dt_local = _parse_iso_to_madrid(row.get(time_col, ""))
@@ -220,6 +250,28 @@ def parse_wrf_ncss_csv(csv_text: str) -> dict[str, dict[str, float]]:
                 hpa = round(_pressure_to_hpa(val, unit), 1)
                 if _is_valid_pressure(hpa):
                     entry["pressure"] = hpa
+
+        if temp_key is not None:
+            raw_col, _unit = col_map[temp_key]
+            val = _parse_float(row.get(raw_col))
+            if val is not None:
+                temp_c = _kelvin_to_celsius(val)
+                if temp_c is not None:
+                    entry["airTemp"] = temp_c
+
+        if prec_key is not None:
+            raw_col, unit = col_map[prec_key]
+            val = _parse_float(row.get(raw_col))
+            if val is not None:
+                mm = _precip_to_mm(val, unit)
+                if mm is not None:
+                    entry["precipitationMm"] = mm
+
+        if cloud_key is not None:
+            raw_col, unit = col_map[cloud_key]
+            val = _parse_float(row.get(raw_col))
+            if val is not None:
+                entry["cloudCover"] = float(_cloud_to_pct(val, unit))
 
         if entry:
             key = dt_local.strftime("%Y-%m-%dT%H:00")
@@ -326,6 +378,22 @@ def parse_meteosix_v5_json(payload: dict[str, Any]) -> tuple[dict[str, dict[str,
                         hpa = round(_pressure_to_hpa(pres, units), 1)
                         if _is_valid_pressure(hpa):
                             wrf_map.setdefault(key, {})["pressure"] = hpa
+                elif var_name in {"temperature", "temp", "t2m"}:
+                    temp_raw = _parse_float(item.get("value"))
+                    if temp_raw is not None:
+                        temp_c = _kelvin_to_celsius(temp_raw)
+                        if temp_c is not None:
+                            wrf_map.setdefault(key, {})["airTemp"] = temp_c
+                elif var_name in {"precipitation_amount", "prec", "precipitation", "rain"}:
+                    prec_raw = _parse_float(item.get("value"))
+                    if prec_raw is not None:
+                        mm = _precip_to_mm(prec_raw, units)
+                        if mm is not None:
+                            wrf_map.setdefault(key, {})["precipitationMm"] = mm
+                elif var_name in {"cloud_area_fraction", "cft", "cloud_cover", "clct", "tcc"}:
+                    cloud_raw = _parse_float(item.get("value"))
+                    if cloud_raw is not None:
+                        wrf_map.setdefault(key, {})["cloudCover"] = float(_cloud_to_pct(cloud_raw, units))
                 elif var_name in {"significative_wave_height", "significant_wave_height"}:
                     hs = _parse_float(item.get("value"))
                     if _is_valid_wave_height(hs):
@@ -409,6 +477,22 @@ def build_three_hour_slots(
                 slot_data["windDirection"] = wrf_point["windDirection"]
             if "pressure" in wrf_point:
                 slot_data["pressure"] = wrf_point["pressure"]
+            if "airTemp" in wrf_point:
+                slot_data["airTemp"] = round(float(wrf_point["airTemp"]), 1)
+            if "cloudCover" in wrf_point:
+                slot_data["cloudCover"] = int(round(max(0.0, min(100.0, float(wrf_point["cloudCover"])))))
+
+            # Precipitación acumulada en el tramo de 3h sumando las horas [H, H+1, H+2] disponibles
+            precip_vals: list[float] = []
+            for dh in range(SLOT_STEP_HOURS):
+                h_key = (target_dt + timedelta(hours=dh)).strftime("%Y-%m-%dT%H:00")
+                h_entry = wrf_hourly.get(h_key)
+                if h_entry is not None and "precipitationMm" in h_entry:
+                    precip_vals.append(max(0.0, float(h_entry["precipitationMm"])))
+            if precip_vals:
+                slot_data["precipitationMm"] = round(max(0.0, sum(precip_vals)), 2)
+            elif "precipitationMm" in wrf_point:
+                slot_data["precipitationMm"] = round(max(0.0, float(wrf_point["precipitationMm"])), 2)
 
         if ww3_point:
             if "waveHeight" in ww3_point:
@@ -505,6 +589,10 @@ class MeteoGaliciaConnector(BaseConnector):
     ) -> tuple[dict[str, dict[str, float]], Optional[str]]:
         """Descarga serie horaria WRF (4km -> fallback 12km) para un spot."""
         stamps = _build_candidate_run_stamps()
+        var_candidates = (
+            "wind_gust,mod,dir,mslp,temp,prec,cft",
+            "wind_gust,mod,dir,mslp",
+        )
 
         for scale, domain in WRF_GRIDS:
             fallback_paths = [
@@ -521,49 +609,73 @@ class MeteoGaliciaConnector(BaseConnector):
 
             for dataset_path in dataset_paths[:3]:
                 url = f"{self.thredds_base_url}/ncss/grid/{dataset_path}"
-                params = {
-                    "var": "wind_gust,mod,dir,mslp",
-                    "latitude": f"{spot.lat:.4f}",
-                    "longitude": f"{spot.lon:.4f}",
-                    "temporal": "all",
-                    "accept": "csv",
-                }
-                try:
-                    resp = await client.get(url, params=params)
-                except httpx.HTTPError as exc:
-                    logger.warning(
-                        "Error de red consultando WRF (%s) para %s: %s",
-                        scale,
-                        spot.id,
-                        exc,
-                    )
-                    # Si hay timeout/conexión caída en THREDDS, no insistimos en más mallas
-                    return {}, None
+                out_of_domain = False
+                run_not_found = False
 
-                if resp.status_code == 200 and resp.text:
-                    parsed = parse_wrf_ncss_csv(resp.text)
-                    if parsed:
-                        self._run_cache[f"wrf_{scale}"] = (time.monotonic(), dataset_path)
-                        return parsed, f"wrf_{scale}:{dataset_path}"
-                elif resp.status_code == 400:
-                    # Coordenada fuera de la malla (p.ej. 4km) -> pasar a 12km
+                for var_expr in var_candidates:
+                    params = {
+                        "var": var_expr,
+                        "latitude": f"{spot.lat:.4f}",
+                        "longitude": f"{spot.lon:.4f}",
+                        "temporal": "all",
+                        "accept": "csv",
+                    }
+                    try:
+                        resp = await client.get(url, params=params)
+                    except httpx.HTTPError as exc:
+                        logger.warning(
+                            "Error de red consultando WRF (%s) para %s: %s",
+                            scale,
+                            spot.id,
+                            exc,
+                        )
+                        # Si hay timeout/conexión caída en THREDDS, no insistimos en más mallas
+                        return {}, None
+
+                    if resp.status_code == 200 and resp.text:
+                        parsed = parse_wrf_ncss_csv(resp.text)
+                        if parsed:
+                            self._run_cache[f"wrf_{scale}"] = (time.monotonic(), dataset_path)
+                            return parsed, f"wrf_{scale}:{dataset_path}"
+                    elif resp.status_code == 400:
+                        body_lower = (resp.text or "").lower()
+                        if any(tok in body_lower for tok in ("outside", "bound", "bbox", "not contained")):
+                            out_of_domain = True
+                            break
+                        # Si faltara alguna variable opcional (temp/prec/cft), reintentar solo núcleo viento/presión
+                        if var_expr != var_candidates[-1]:
+                            logger.debug(
+                                "WRF (%s) devolvió HTTP 400 con '%s' para %s; reintentando variables base",
+                                scale,
+                                var_expr,
+                                spot.id,
+                            )
+                            continue
+                        out_of_domain = True
+                        break
+                    elif resp.status_code == 404:
+                        # Corrida aún no publicada -> probar corrida anterior
+                        logger.debug("Corrida WRF no publicada aún: %s", dataset_path)
+                        run_not_found = True
+                        break
+                    else:
+                        logger.warning(
+                            "Respuesta inesperada WRF (%s) HTTP %d para %s",
+                            scale,
+                            resp.status_code,
+                            spot.id,
+                        )
+                        break
+
+                if out_of_domain:
                     logger.debug(
                         "Spot %s fuera de dominio WRF %s (HTTP 400), probando siguiente malla",
                         spot.id,
                         scale,
                     )
                     break
-                elif resp.status_code == 404:
-                    # Corrida aún no publicada -> probar corrida anterior
-                    logger.debug("Corrida WRF no publicada aún: %s", dataset_path)
+                if run_not_found:
                     continue
-                else:
-                    logger.warning(
-                        "Respuesta inesperada WRF (%s) HTTP %d para %s",
-                        scale,
-                        resp.status_code,
-                        spot.id,
-                    )
 
         return {}, None
 

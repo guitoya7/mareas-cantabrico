@@ -36,7 +36,7 @@ BBOX_MAX_LON = -6.0
 ATMOS_GRID_STEP_DEG = 0.25
 ATMOS_MARINE_MIN_LAT = 43.75
 
-DEFAULT_SOURCES: tuple[str, ...] = ("ecmwf", "azure", "aws")
+DEFAULT_SOURCES: tuple[str, ...] = ("azure", "ecmwf", "aws")
 DEFAULT_CHUNK_SIZE = 12
 CONSERVATIVE_GUST_FACTOR = 1.30
 
@@ -46,20 +46,35 @@ STEPS_3_144_3H: list[int] = list(range(3, 145, 3))
 STEPS_150_240_6H: list[int] = list(range(150, 241, 6))
 ALL_WAVE_STEPS: list[int] = list(range(0, 145, 3)) + list(range(150, 241, 6))
 
-_SCALAR_INTERP_KEYS = ("windSpeed", "windGust", "pressure", "waveHeight", "wavePeriod")
+_SCALAR_INTERP_KEYS = (
+    "windSpeed",
+    "windGust",
+    "pressure",
+    "waveHeight",
+    "wavePeriod",
+    "airTemp",
+    "precipitationMm",
+    "cloudCover",
+)
 _ANGLE_INTERP_KEYS = ("windDirection", "waveDirection")
 _METRIC_KEYS = _SCALAR_INTERP_KEYS + _ANGLE_INTERP_KEYS
 
-_VAR_ALIASES: dict[str, tuple[str, ...]] = {
+_ATMOS_VAR_ALIASES: dict[str, tuple[str, ...]] = {
     "u10": ("10u", "u10", "ugrd"),
     "v10": ("10v", "v10", "vgrd"),
     "msl": ("msl", "prmsl", "mslet"),
     "gust": ("10fg", "10fg3", "10fg6", "fg10", "p10fg", "i10fg", "gust"),
+    "t2m": ("2t", "t2m", "tmp"),
+    "tp": ("tp", "apcp"),
+    "tcc": ("tcc", "tcdc", "clct"),
+}
+_WAVE_VAR_ALIASES: dict[str, tuple[str, ...]] = {
     "swh": ("swh", "htsgw", "hs"),
     "pp1d": ("pp1d", "perpw", "pwper", "tp"),
     "mwp": ("mwp", "mp2", "mper"),
     "mwd": ("mwd", "dirpw", "pwdir", "dir"),
 }
+_VAR_ALIASES: dict[str, tuple[str, ...]] = {**_ATMOS_VAR_ALIASES, **_WAVE_VAR_ALIASES}
 
 _STACK_INSTALL_HINT = (
     "Instale la librería nativa ecCodes y dependencias Python:\n"
@@ -122,6 +137,37 @@ def pressure_pa_to_hpa(raw_val: float) -> Optional[float]:
     return round(hpa, 1)
 
 
+def kelvin_to_celsius(raw_val: float) -> Optional[float]:
+    """Convierte temperatura en Kelvin (> 150) o °C a °C redondeado a 1 decimal."""
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    temp_c = val - 273.15 if val > 150.0 else val
+    if not (-50.0 <= temp_c <= 60.0):
+        return None
+    return round(temp_c, 1)
+
+
+def _precip_to_mm(raw_val: float, unit: str) -> Optional[float]:
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    u = (unit or "").strip().lower()
+    mm = val * 1000.0 if u in {"m", "meter", "meters"} else val
+    return max(0.0, mm)
+
+
+def _cloud_to_pct(raw_val: float, unit: str) -> Optional[int]:
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    u = (unit or "").strip().lower()
+    pct = val
+    if "%" not in u and (u in {"(0 - 1)", "1", "fraction", "0-1"} or (not u and 0.0 <= val <= 1.0)):
+        pct = val * 100.0
+    return int(round(max(0.0, min(100.0, pct))))
+
+
 def estimate_gust_kmh(wind_speed_kmh: float, raw_gust_ms: Optional[float] = None) -> float:
     """Convierte racha en m/s a km/h o estima con factor conservador si falta o es <= 0."""
     gust_val = _safe_float(raw_gust_ms)
@@ -141,14 +187,15 @@ def _detect_lat_lon_names(ds: Any) -> tuple[Optional[str], Optional[str]]:
     return lat_name, lon_name
 
 
-def _canonical_param_key(var_name: str, da: Any) -> Optional[str]:
+def _canonical_param_key(var_name: str, da: Any, *, stream: str = "oper") -> Optional[str]:
     attrs = getattr(da, "attrs", None) or {}
     candidates = (
         str(var_name).strip().lower(),
         str(attrs.get("GRIB_shortName") or "").strip().lower(),
         str(attrs.get("GRIB_cfVarName") or "").strip().lower(),
     )
-    for canonical, aliases in _VAR_ALIASES.items():
+    aliases_map = _WAVE_VAR_ALIASES if stream == "wave" else _ATMOS_VAR_ALIASES
+    for canonical, aliases in aliases_map.items():
         if any(cand and cand in aliases for cand in candidates):
             return canonical
     return None
@@ -388,6 +435,7 @@ def extract_grib_series_from_datasets(
     """Extrae series UTC ``{spot_id: {iso_utc: {...}}}`` desde datasets cfgrib/xarray."""
     # Agrupamos campos 2D por instante UTC
     fields_by_time: dict[str, dict[str, np.ndarray]] = {}
+    units_by_param: dict[str, str] = {}
     grid_lat: Optional[np.ndarray] = None
     grid_lon: Optional[np.ndarray] = None
 
@@ -408,11 +456,15 @@ def extract_grib_series_from_datasets(
 
         for var_name in sub_ds.data_vars:
             da = sub_ds[var_name]
-            canonical = _canonical_param_key(str(var_name), da)
+            canonical = _canonical_param_key(str(var_name), da, stream=stream)
             if canonical is None:
                 continue
             if lat_name not in da.dims or lon_name not in da.dims:
                 continue
+            attrs = getattr(da, "attrs", None) or {}
+            unit_str = str(attrs.get("GRIB_units") or attrs.get("units") or "").strip()
+            if unit_str and canonical not in units_by_param:
+                units_by_param[canonical] = unit_str
             for valid_dt, arr_2d in _iter_time_slices(da, lat_name, lon_name):
                 if arr_2d.shape != (sub_lats.size, sub_lons.size):
                     continue
@@ -530,12 +582,18 @@ def extract_grib_series_from_datasets(
         spot_cells[spot.id] = (bi, bj)
         resolved_coords[spot.id] = (rlat, rlon)
 
+    tp_unit = units_by_param.get("tp", "m")
+    tcc_unit = units_by_param.get("tcc", "")
+
     for utc_key in sorted(fields_by_time.keys()):
         bucket = fields_by_time[utc_key]
         u_arr = bucket.get("u10")
         v_arr = bucket.get("v10")
         gust_arr = bucket.get("gust")
         msl_arr = bucket.get("msl")
+        t2m_arr = bucket.get("t2m")
+        tp_arr = bucket.get("tp")
+        tcc_arr = bucket.get("tcc")
         for spot in spots:
             cell = spot_cells.get(spot.id)
             if cell is None:
@@ -559,10 +617,71 @@ def extract_grib_series_from_datasets(
                 hpa = pressure_pa_to_hpa(msl_arr[bi, bj])
                 if hpa is not None:
                     entry["pressure"] = hpa
+
+            if t2m_arr is not None:
+                temp_c = kelvin_to_celsius(t2m_arr[bi, bj])
+                if temp_c is not None:
+                    entry["airTemp"] = temp_c
+
+            if tp_arr is not None:
+                tp_mm = _precip_to_mm(tp_arr[bi, bj], tp_unit)
+                if tp_mm is not None:
+                    entry["tpAccumMm"] = tp_mm
+
+            if tcc_arr is not None:
+                cloud_pct = _cloud_to_pct(tcc_arr[bi, bj], tcc_unit)
+                if cloud_pct is not None:
+                    entry["cloudCover"] = float(cloud_pct)
+
             if entry:
                 per_spot[spot.id][utc_key] = entry
 
     return per_spot, resolved_coords
+
+
+def deaccumulate_ecmwf_precip(
+    utc_series: dict[str, dict[str, float]],
+    *,
+    run_dt: Optional[datetime] = None,
+) -> dict[str, dict[str, float]]:
+    """Convierte ``tpAccumMm`` (acumulado desde paso 0) en ``precipitationMm`` por tramo 3h."""
+    if not utc_series:
+        return {}
+    parsed: list[tuple[datetime, str, dict[str, float]]] = []
+    for key, entry in utc_series.items():
+        dt = _to_utc_datetime(key)
+        if dt is not None and entry:
+            parsed.append((dt, key, dict(entry)))
+    parsed.sort(key=lambda item: item[0])
+
+    prev_dt: Optional[datetime] = None
+    prev_acc: Optional[float] = None
+    out: dict[str, dict[str, float]] = {}
+
+    for dt, key, entry in parsed:
+        acc = entry.pop("tpAccumMm", None)
+        if acc is not None:
+            acc_val = max(0.0, float(acc))
+            if prev_dt is None or prev_acc is None:
+                if run_dt is not None:
+                    step_h = (dt - run_dt).total_seconds() / 3600.0
+                    if abs(step_h) < 0.5:
+                        entry["precipitationMm"] = 0.0
+                    elif 0.5 <= step_h <= 3.5:
+                        entry["precipitationMm"] = round(acc_val, 2)
+                elif acc_val == 0.0:
+                    entry["precipitationMm"] = 0.0
+            else:
+                gap_h = (dt - prev_dt).total_seconds() / 3600.0
+                if 0.0 < gap_h <= 6.5:
+                    delta = max(0.0, acc_val - prev_acc)
+                    precip_3h = delta if gap_h <= 3.5 else delta * (SLOT_STEP_HOURS / gap_h)
+                    entry["precipitationMm"] = round(max(0.0, precip_3h), 2)
+            prev_dt = dt
+            prev_acc = acc_val
+        out[key] = entry
+
+    return out
 
 
 def _extract_from_grib_file(
@@ -592,6 +711,16 @@ def _lerp_angle_deg(a0: float, a1: float, frac: float) -> float:
     return _normalize_degrees(a0 + delta * frac)
 
 
+def _format_scalar_metric(key: str, val: float) -> float | int:
+    if key == "cloudCover":
+        return int(round(max(0.0, min(100.0, val))))
+    if key == "precipitationMm":
+        return round(max(0.0, val), 2)
+    if key == "waveHeight":
+        return round(val, 2)
+    return round(val, 1)
+
+
 def _interpolate_entry_pair(
     left: dict[str, float],
     right: dict[str, float],
@@ -601,8 +730,7 @@ def _interpolate_entry_pair(
     for key in _SCALAR_INTERP_KEYS:
         if key in left and key in right:
             val = left[key] + (right[key] - left[key]) * frac
-            decimals = 2 if key == "waveHeight" else 1
-            out[key] = round(val, decimals)
+            out[key] = _format_scalar_metric(key, val)
     for key in _ANGLE_INTERP_KEYS:
         if key in left and key in right:
             out[key] = _lerp_angle_deg(left[key], right[key], frac)
@@ -680,7 +808,7 @@ def _sample_utc_series_at(
                 break
 
         if exact is not None:
-            result[key] = round(exact, 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, exact)
             continue
 
         if left is not None and right is not None:
@@ -690,14 +818,14 @@ def _sample_utc_series_at(
                 if key in _ANGLE_INTERP_KEYS:
                     result[key] = _lerp_angle_deg(left[1], right[1], frac)
                 else:
-                    result[key] = round(left[1] + (right[1] - left[1]) * frac, 2 if key == "waveHeight" else 1)
+                    result[key] = _format_scalar_metric(key, left[1] + (right[1] - left[1]) * frac)
                 continue
 
         # Borde inicial/final: tolerancia breve para alinear 00Z con 01:00 CET / 02:00 CEST
         if right is not None and (right[0] - target_ts) / 3600.0 <= edge_snap_hours + 1e-6:
-            result[key] = round(right[1], 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, right[1])
         elif left is not None and (target_ts - left[0]) / 3600.0 <= edge_snap_hours + 1e-6:
-            result[key] = round(left[1], 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, left[1])
 
     if "windSpeed" in result and "windGust" in result and result["windGust"] < result["windSpeed"]:
         result["windGust"] = result["windSpeed"]
@@ -1044,13 +1172,22 @@ class EcmwfOpenDataConnector(BaseConnector):
 
         # Grupos separados para evitar conflictos de stepType/stepRange en cfgrib (especialmente 10fg)
         oper_groups: list[tuple[list[int], list[list[str]]]] = [
-            ([0], [["10u", "10v", "msl"]]),
+            (
+                [0],
+                [
+                    ["10u", "10v", "msl", "2t", "tcc"],
+                    ["10u", "10v", "msl", "2t"],
+                    ["10u", "10v", "msl"],
+                ],
+            ),
         ]
         for chunk in _chunk_list(STEPS_3_144_3H, self.chunk_size):
             oper_groups.append(
                 (
                     chunk,
                     [
+                        ["10u", "10v", "msl", "10fg", "2t", "tp", "tcc"],
+                        ["10u", "10v", "msl", "10fg", "2t", "tp"],
                         ["10u", "10v", "msl", "10fg"],
                         ["10u", "10v", "msl", "10fg3"],
                         ["10u", "10v", "msl"],
@@ -1062,6 +1199,8 @@ class EcmwfOpenDataConnector(BaseConnector):
                 (
                     chunk,
                     [
+                        ["10u", "10v", "msl", "10fg", "2t", "tp", "tcc"],
+                        ["10u", "10v", "msl", "10fg", "2t", "tp"],
                         ["10u", "10v", "msl", "10fg"],
                         ["10u", "10v", "msl", "10fg6"],
                         ["10u", "10v", "msl"],
@@ -1097,7 +1236,8 @@ class EcmwfOpenDataConnector(BaseConnector):
         per_spot: dict[str, dict[str, Any]] = {}
         for spot in target_spots:
             sid = spot.id
-            atmos_interp = interpolate_series_to_3h(oper_series.get(sid) or {})
+            raw_atmos = deaccumulate_ecmwf_precip(oper_series.get(sid) or {}, run_dt=oper_run)
+            atmos_interp = interpolate_series_to_3h(raw_atmos)
             wave_interp = interpolate_series_to_3h(wave_series.get(sid) or {})
             per_spot[sid] = {
                 "atmosMirror": oper_mirror,

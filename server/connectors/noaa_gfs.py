@@ -51,19 +51,34 @@ DEFAULT_WAVE_GRIDS: tuple[str, ...] = ("global.0p16", "global.0p25")
 NOAA_FORECAST_STEPS: list[int] = list(range(0, 241, 3)) + list(range(246, 385, 6))
 CONSERVATIVE_GUST_FACTOR = 1.30
 
-_SCALAR_INTERP_KEYS = ("windSpeed", "windGust", "pressure", "waveHeight", "wavePeriod")
+_SCALAR_INTERP_KEYS = (
+    "windSpeed",
+    "windGust",
+    "pressure",
+    "waveHeight",
+    "wavePeriod",
+    "airTemp",
+    "precipitationMm",
+    "cloudCover",
+)
 _ANGLE_INTERP_KEYS = ("windDirection", "waveDirection")
 _METRIC_KEYS = _SCALAR_INTERP_KEYS + _ANGLE_INTERP_KEYS
 
-_VAR_ALIASES: dict[str, tuple[str, ...]] = {
+_ATMOS_VAR_ALIASES: dict[str, tuple[str, ...]] = {
     "u10": ("10u", "u10", "ugrd"),
     "v10": ("10v", "v10", "vgrd"),
     "gust": ("gust", "10fg", "fg10", "i10fg"),
     "prmsl": ("prmsl", "msl", "mslet"),
+    "t2m": ("2t", "t2m", "tmp"),
+    "apcp": ("apcp", "tp"),
+    "tcc": ("tcc", "tcdc", "clct"),
+}
+_WAVE_VAR_ALIASES: dict[str, tuple[str, ...]] = {
     "htsgw": ("htsgw", "swh", "hs"),
     "perpw": ("perpw", "pp1d", "pwper", "tp", "mwp"),
     "dirpw": ("dirpw", "pwdir", "mwd", "dir"),
 }
+_VAR_ALIASES: dict[str, tuple[str, ...]] = {**_ATMOS_VAR_ALIASES, **_WAVE_VAR_ALIASES}
 
 _ECCODES_INSTALL_HINT = (
     "Instale la librería nativa ecCodes y dependencias Python:\n"
@@ -125,6 +140,35 @@ def pressure_pa_to_hpa(raw_val: float) -> Optional[float]:
     return round(hpa, 1)
 
 
+def kelvin_to_celsius(raw_val: float) -> Optional[float]:
+    """Convierte temperatura en Kelvin (> 150) o °C a °C redondeado a 1 decimal."""
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    temp_c = val - 273.15 if val > 150.0 else val
+    if not (-50.0 <= temp_c <= 60.0):
+        return None
+    return round(temp_c, 1)
+
+
+def _precip_to_mm(raw_val: float, unit: str) -> Optional[float]:
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    u = (unit or "").strip().lower()
+    mm = val * 1000.0 if u in {"m", "meter", "meters"} else val
+    return max(0.0, mm)
+
+
+def _cloud_to_pct(raw_val: float, unit: str) -> Optional[int]:
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    u = (unit or "").strip().lower()
+    pct = val * 100.0 if u in {"(0 - 1)", "1", "fraction", "0-1"} else val
+    return int(round(max(0.0, min(100.0, pct))))
+
+
 def _normalize_lon_array(lons: np.ndarray) -> np.ndarray:
     arr = np.asarray(lons, dtype=np.float64)
     return ((arr + 180.0) % 360.0) - 180.0
@@ -136,7 +180,7 @@ def _detect_lat_lon_names(ds: Any) -> tuple[Optional[str], Optional[str]]:
     return lat_name, lon_name
 
 
-def _canonical_param_key(var_name: str, da: Any) -> Optional[str]:
+def _canonical_param_key(var_name: str, da: Any, *, kind: str = "atmos") -> Optional[str]:
     attrs = getattr(da, "attrs", None) or {}
     candidates = (
         str(var_name).strip().lower(),
@@ -144,12 +188,19 @@ def _canonical_param_key(var_name: str, da: Any) -> Optional[str]:
         str(attrs.get("GRIB_cfVarName") or "").strip().lower(),
     )
     level_type = str(attrs.get("GRIB_typeOfLevel") or "").strip().lower()
-    for canonical, aliases in _VAR_ALIASES.items():
+    aliases_map = _WAVE_VAR_ALIASES if kind == "wave" else _ATMOS_VAR_ALIASES
+    for canonical, aliases in aliases_map.items():
         if any(cand and cand in aliases for cand in candidates):
             # Evitar confundir campos de nivel inesperado si se declara typeOfLevel
             if canonical in ("u10", "v10") and level_type and level_type not in ("heightaboveground", "surface"):
                 continue
             if canonical == "prmsl" and level_type and level_type not in ("meansea", "meansealevel"):
+                continue
+            if canonical == "t2m" and level_type and level_type != "heightaboveground":
+                continue
+            if canonical == "apcp" and level_type and level_type != "surface":
+                continue
+            if canonical == "tcc" and level_type and level_type not in ("atmosphere", "entireatmosphere", "surface"):
                 continue
             return canonical
     return None
@@ -180,12 +231,17 @@ def build_gfs_atmos_url(
     params = [
         ("file", f"gfs.t{hh}z.pgrb2.0p25.f{fff}"),
         ("lev_10_m_above_ground", "on"),
+        ("lev_2_m_above_ground", "on"),
         ("lev_surface", "on"),
         ("lev_mean_sea_level", "on"),
+        ("lev_entire_atmosphere", "on"),
         ("var_UGRD", "on"),
         ("var_VGRD", "on"),
         ("var_GUST", "on"),
         ("var_PRMSL", "on"),
+        ("var_TMP", "on"),
+        ("var_APCP", "on"),
+        ("var_TCDC", "on"),
         ("subregion", ""),
         ("leftlon", f"{left_lon}"),
         ("rightlon", f"{right_lon}"),
@@ -319,6 +375,7 @@ def extract_nomads_points_from_datasets(
     """Extrae valores de un único paso GRIB2 recortado por NOMADS para todos los spots."""
     min_lat, max_lat, min_lon, max_lon = VALID_POINT_BBOX
     fields: dict[str, np.ndarray] = {}
+    units_by_param: dict[str, str] = {}
     grid_lat: Optional[np.ndarray] = None
     grid_lon: Optional[np.ndarray] = None
 
@@ -348,7 +405,7 @@ def extract_nomads_points_from_datasets(
 
         for var_name in sub_ds.data_vars:
             da = sub_ds[var_name]
-            canonical = _canonical_param_key(str(var_name), da)
+            canonical = _canonical_param_key(str(var_name), da, kind=kind)
             if canonical is None or canonical in fields:
                 continue
             if lat_name not in da.dims or lon_name not in da.dims:
@@ -358,6 +415,10 @@ def extract_nomads_points_from_datasets(
             arr = np.asarray(da_2d.transpose(lat_name, lon_name).values, dtype=np.float64)
             if arr.shape == (grid_lat.size, grid_lon.size):
                 fields[canonical] = arr
+                attrs = getattr(da, "attrs", None) or {}
+                unit_str = str(attrs.get("GRIB_units") or attrs.get("units") or "").strip()
+                if unit_str:
+                    units_by_param[canonical] = unit_str
 
     values_by_spot: dict[str, dict[str, float]] = {}
     coords_by_spot: dict[str, tuple[float, float]] = {}
@@ -411,12 +472,20 @@ def extract_nomads_points_from_datasets(
     v_arr = fields.get("v10")
     gust_arr = fields.get("gust")
     prmsl_arr = fields.get("prmsl")
+    t2m_arr = fields.get("t2m")
+    apcp_arr = fields.get("apcp")
+    tcc_arr = fields.get("tcc")
+
+    apcp_unit = units_by_param.get("apcp", "")
+    tcc_unit = units_by_param.get("tcc", "%")
 
     valid_mask = np.zeros((grid_lat.size, grid_lon.size), dtype=bool)
     if u_arr is not None and v_arr is not None:
         valid_mask |= np.isfinite(u_arr) & np.isfinite(v_arr)
     elif prmsl_arr is not None:
         valid_mask |= np.isfinite(prmsl_arr)
+    elif t2m_arr is not None:
+        valid_mask |= np.isfinite(t2m_arr)
 
     marine_lat_mask = np.broadcast_to(
         (grid_lat >= ATMOS_MARINE_MIN_LAT - 1e-6)[:, None],
@@ -456,6 +525,21 @@ def extract_nomads_points_from_datasets(
             hpa = pressure_pa_to_hpa(prmsl_arr[bi, bj])
             if hpa is not None:
                 entry["pressure"] = hpa
+
+        if t2m_arr is not None:
+            temp_c = kelvin_to_celsius(t2m_arr[bi, bj])
+            if temp_c is not None:
+                entry["airTemp"] = temp_c
+
+        if apcp_arr is not None:
+            apcp_mm = _precip_to_mm(apcp_arr[bi, bj], apcp_unit)
+            if apcp_mm is not None:
+                entry["precipitationMm"] = round(max(0.0, apcp_mm), 2)
+
+        if tcc_arr is not None:
+            cloud_pct = _cloud_to_pct(tcc_arr[bi, bj], tcc_unit)
+            if cloud_pct is not None:
+                entry["cloudCover"] = float(cloud_pct)
 
         if entry:
             values_by_spot[spot.id] = entry
@@ -518,6 +602,16 @@ def _lerp_angle_deg(a0: float, a1: float, frac: float) -> float:
     return _normalize_degrees(a0 + delta * frac)
 
 
+def _format_scalar_metric(key: str, val: float) -> float | int:
+    if key == "cloudCover":
+        return int(round(max(0.0, min(100.0, val))))
+    if key == "precipitationMm":
+        return round(max(0.0, val), 2)
+    if key == "waveHeight":
+        return round(val, 2)
+    return round(val, 1)
+
+
 def _interpolate_entry_pair(
     left: dict[str, float],
     right: dict[str, float],
@@ -527,7 +621,7 @@ def _interpolate_entry_pair(
     for key in _SCALAR_INTERP_KEYS:
         if key in left and key in right:
             val = left[key] + (right[key] - left[key]) * frac
-            out[key] = round(val, 2 if key == "waveHeight" else 1)
+            out[key] = _format_scalar_metric(key, val)
     for key in _ANGLE_INTERP_KEYS:
         if key in left and key in right:
             out[key] = _lerp_angle_deg(left[key], right[key], frac)
@@ -605,7 +699,7 @@ def _sample_utc_series_at(
                 break
 
         if exact is not None:
-            result[key] = round(exact, 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, exact)
             continue
 
         if left is not None and right is not None:
@@ -615,13 +709,13 @@ def _sample_utc_series_at(
                 if key in _ANGLE_INTERP_KEYS:
                     result[key] = _lerp_angle_deg(left[1], right[1], frac)
                 else:
-                    result[key] = round(left[1] + (right[1] - left[1]) * frac, 2 if key == "waveHeight" else 1)
+                    result[key] = _format_scalar_metric(key, left[1] + (right[1] - left[1]) * frac)
                 continue
 
         if right is not None and (right[0] - target_ts) / 3600.0 <= edge_snap_hours + 1e-6:
-            result[key] = round(right[1], 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, right[1])
         elif left is not None and (target_ts - left[0]) / 3600.0 <= edge_snap_hours + 1e-6:
-            result[key] = round(left[1], 2 if key == "waveHeight" else 1)
+            result[key] = _format_scalar_metric(key, left[1])
 
     if "windSpeed" in result and "windGust" in result and result["windGust"] < result["windSpeed"]:
         result["windGust"] = result["windSpeed"]
@@ -860,6 +954,7 @@ class NoaaGfsConnector(BaseConnector):
 
         per_spot_series: dict[str, dict[str, dict[str, float]]] = {s.id: {} for s in target_spots}
         resolved_coords: dict[str, tuple[float, float]] = {}
+        prev_3h_apcp: dict[str, tuple[int, float]] = {}
         ok_steps = 0
 
         for step_h in NOAA_FORECAST_STEPS:
@@ -888,6 +983,21 @@ class NoaaGfsConnector(BaseConnector):
             ok_steps += 1
             valid_key = (run_dt + timedelta(hours=step_h)).strftime("%Y-%m-%dT%H:00Z")
             for sid, entry in vals_by_spot.items():
+                if "precipitationMm" in entry:
+                    raw_apcp = max(0.0, float(entry["precipitationMm"]))
+                    if step_h == 0:
+                        entry["precipitationMm"] = 0.0
+                    elif step_h <= 240 and step_h % 6 == 3:
+                        # GFS f003/f009/f015... ya son acumulados de 3h
+                        entry["precipitationMm"] = round(raw_apcp, 2)
+                        prev_3h_apcp[sid] = (step_h, raw_apcp)
+                    elif step_h > 0 and step_h % 6 == 0:
+                        # GFS f006/f012/... son acumulados de 6h: restar el bloque previo de 3h si existe
+                        prev_info = prev_3h_apcp.get(sid)
+                        if step_h <= 240 and prev_info is not None and prev_info[0] == step_h - 3:
+                            entry["precipitationMm"] = round(max(0.0, raw_apcp - prev_info[1]), 2)
+                        else:
+                            entry["precipitationMm"] = round(max(0.0, raw_apcp / 2.0), 2)
                 per_spot_series[sid][valid_key] = entry
             for sid, pair in coords.items():
                 resolved_coords.setdefault(sid, pair)

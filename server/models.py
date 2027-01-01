@@ -19,6 +19,7 @@ SpotRegion = Literal["Asturias", "Galicia", "Asturias / Galicia"]
 PressureTrend = Literal["up", "down", "steady"]
 ReliabilityLevel = Literal["high", "medium", "low"]
 ForecastDataSource = Literal["live", "cache", "offline-cache", "fallback"]
+WeatherCode = Literal["clear", "partly-cloudy", "cloudy", "rain", "heavy-rain", "storm"]
 
 
 class Spot(BaseModel):
@@ -73,6 +74,10 @@ class ForecastSlot(BaseModel):
     waterTemp: float | None = None
     currentSpeed: float | None = None
     currentDirection: int | None = None
+    airTemp: float | None = None
+    precipitationMm: float | None = None
+    cloudCover: int | None = None
+    weatherCode: WeatherCode | None = None
 
 
 class TideExtreme(BaseModel):
@@ -109,6 +114,10 @@ class ForecastDaySummary(BaseModel):
     reliability: ReliabilityLevel
     confidenceScore: int | None = None
     modelSpread: dict[str, Any] | None = None
+    tempMin: float | None = None
+    tempMax: float | None = None
+    precipitationSumMm: float | None = None
+    weatherCode: WeatherCode | None = None
     slots: list[ForecastSlot]
 
 

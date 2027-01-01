@@ -403,6 +403,7 @@ def test_aemet_full_cycle_deduplication_429_retry_and_wind_blend(
     call_counts: dict[str, int] = {"obs": 0, "cap_63": 0, "cap_71": 0, "municipal": 0}
     rate_limit_triggered = {"done": False}
 
+    future_expires = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     ast_tar = _build_cap_tar(
         [
             (
@@ -412,6 +413,7 @@ def test_aemet_full_cycle_deduplication_429_retry_and_wind_blend(
                     geocode="633302",
                     event="Fenómenos costeros",
                     level="naranja",
+                    expires=future_expires,
                 ),
             )
         ]

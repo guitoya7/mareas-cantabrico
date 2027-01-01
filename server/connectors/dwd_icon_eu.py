@@ -50,11 +50,21 @@ _V1_PARAMS: dict[str, str] = {
     "gust": "VMAX_10M",
     "pmsl": "PMSL",
 }
+_V1_WEATHER_PARAMS: dict[str, str] = {
+    "t2m": "T_2M",
+    "precip": "TOT_PREC",
+    "cloud": "CLCT",
+}
 _LEGACY_PARAMS: dict[str, str] = {
     "u": "u_10m",
     "v": "v_10m",
     "gust": "vmax_10m",
     "pmsl": "pmsl",
+}
+_LEGACY_WEATHER_PARAMS: dict[str, str] = {
+    "t2m": "t_2m",
+    "precip": "tot_prec",
+    "cloud": "clct",
 }
 
 ECCODES_INSTALL_HINT = (
@@ -122,6 +132,25 @@ def pressure_pa_to_hpa(raw_val: float) -> Optional[float]:
     if not (850.0 <= hpa <= 1080.0):
         return None
     return round(hpa, 1)
+
+
+def kelvin_to_celsius(raw_val: float) -> Optional[float]:
+    """Convierte temperatura en Kelvin (> 150) o °C a °C redondeado a 1 decimal."""
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    temp_c = val - 273.15 if val > 150.0 else val
+    if not (-50.0 <= temp_c <= 60.0):
+        return None
+    return round(temp_c, 1)
+
+
+def normalize_cloud_cover_pct(raw_val: float) -> Optional[int]:
+    """Normaliza nubosidad DWD CLCT (%) al rango entero [0, 100]."""
+    val = _safe_float(raw_val)
+    if val is None:
+        return None
+    return int(round(max(0.0, min(100.0, val))))
 
 
 def _decompress_if_bz2(raw_bytes: bytes) -> bytes:
@@ -511,11 +540,64 @@ def build_dwd_three_hour_slots(
             slot_data["windDirection"] = round(float(point["windDirection"]) % 360.0, 1)
         if "pressure" in point:
             slot_data["pressure"] = round(float(point["pressure"]), 1)
+        if "airTemp" in point:
+            temp_c = kelvin_to_celsius(point["airTemp"])
+            if temp_c is not None:
+                slot_data["airTemp"] = temp_c
+        if "precipitationMm" in point:
+            p_val = _safe_float(point["precipitationMm"])
+            if p_val is not None:
+                slot_data["precipitationMm"] = round(max(0.0, p_val), 2)
+        if "cloudCover" in point:
+            c_val = normalize_cloud_cover_pct(point["cloudCover"])
+            if c_val is not None:
+                slot_data["cloudCover"] = c_val
 
-        if any(k in slot_data for k in ("windSpeed", "windGust", "windDirection", "pressure")):
+        if any(
+            k in slot_data
+            for k in (
+                "windSpeed",
+                "windGust",
+                "windDirection",
+                "pressure",
+                "airTemp",
+                "precipitationMm",
+                "cloudCover",
+            )
+        ):
             slots[slot_index] = slot_data
 
     return slots, first_date_key
+
+
+def _apply_accumulated_precip_3h(
+    per_spot: dict[str, dict[str, Any]],
+    precip_accum_by_spot: dict[str, dict[int, tuple[str, float]]],
+) -> None:
+    """Convierte TOT_PREC acumulado desde inicio de corrida en mm por tramo de 3h (>= 0)."""
+    for sid, step_map in precip_accum_by_spot.items():
+        if not step_map:
+            continue
+        hourly = per_spot.get(sid, {}).get("hourly")
+        if not isinstance(hourly, dict):
+            continue
+        sorted_steps = sorted(step_map.keys())
+        prev_step: Optional[int] = None
+        prev_val: Optional[float] = None
+        for step_h in sorted_steps:
+            hour_key, acc_val = step_map[step_h]
+            entry = hourly.get(hour_key)
+            if step_h == 0:
+                if entry is not None:
+                    entry["precipitationMm"] = 0.0
+            elif prev_step is not None and prev_val is not None:
+                gap_h = step_h - prev_step
+                if 0 < gap_h <= 6 and entry is not None:
+                    delta = max(0.0, acc_val - prev_val)
+                    precip_3h = delta if gap_h == SLOT_STEP_HOURS else delta * (SLOT_STEP_HOURS / gap_h)
+                    entry["precipitationMm"] = round(max(0.0, precip_3h), 2)
+            prev_step = step_h
+            prev_val = acc_val
 
 
 class DwdIconEuConnector(BaseConnector):
@@ -687,16 +769,17 @@ class DwdIconEuConnector(BaseConnector):
         expected_full_steps = (DWD_HORIZON_HOURS // SLOT_STEP_HOURS) + 1  # 41 pasos (0..120h)
         min_complete_steps = math.ceil(0.9 * expected_full_steps)  # 37 pasos
         best_partial: Optional[dict[str, Any]] = None
+        all_v1_params = {**_V1_PARAMS, **_V1_WEATHER_PARAMS}
 
         for idx, (run_dt, run_iso, run_token) in enumerate(candidates):
             html_results = await asyncio.gather(
                 *(
                     self._fetch_text(client, f"{base_url}/{param_dir}/r/{run_token}/s/")
-                    for param_dir in _V1_PARAMS.values()
+                    for param_dir in all_v1_params.values()
                 )
             )
             steps_by_key: dict[str, dict[int, str]] = {}
-            for key, (_st, html) in zip(_V1_PARAMS.keys(), html_results):
+            for key, (_st, html) in zip(all_v1_params.keys(), html_results):
                 steps_by_key[key] = parse_v1_steps(html) if html else {}
 
             common_core = sorted(
@@ -771,6 +854,7 @@ class DwdIconEuConnector(BaseConnector):
         run_token: str = selected["runToken"]
         steps_by_key: dict[str, dict[int, str]] = selected["stepsByKey"]
         target_steps = self._compute_target_steps(run_dt, selected["commonSteps"])
+        all_v1_params = {**_V1_PARAMS, **_V1_WEATHER_PARAMS}
 
         per_spot: dict[str, dict[str, Any]] = {
             spot.id: {
@@ -783,21 +867,25 @@ class DwdIconEuConnector(BaseConnector):
             }
             for spot in target_spots
         }
+        precip_accum_by_spot: dict[str, dict[int, tuple[str, float]]] = {
+            spot.id: {} for spot in target_spots
+        }
 
         async def _process_step(step_h: int) -> None:
             step_valid_dt_utc = run_dt + timedelta(hours=step_h)
             hour_key = _to_madrid_hour_key(step_valid_dt_utc)
 
             param_keys = ["u", "v", "pmsl"]
-            if step_h in steps_by_key["gust"]:
-                param_keys.append("gust")
+            for opt_key in ("gust", "t2m", "precip", "cloud"):
+                if step_h in steps_by_key.get(opt_key, {}):
+                    param_keys.append(opt_key)
 
             results = await asyncio.gather(
                 *(
                     self._download_and_extract_step(
                         client,
                         sem,
-                        f"{base_url}/{_V1_PARAMS[k]}/r/{run_token}/s/{quote(steps_by_key[k][step_h])}",
+                        f"{base_url}/{all_v1_params[k]}/r/{run_token}/s/{quote(steps_by_key[k][step_h])}",
                         target_spots,
                         spot_cell_indices=spot_cell_indices,
                     )
@@ -828,10 +916,27 @@ class DwdIconEuConnector(BaseConnector):
                     if hpa is not None:
                         entry["pressure"] = hpa
 
+                t2m_val = extracted.get("t2m", {}).get(sid)
+                if t2m_val is not None:
+                    temp_c = kelvin_to_celsius(t2m_val)
+                    if temp_c is not None:
+                        entry["airTemp"] = temp_c
+
+                cloud_val = extracted.get("cloud", {}).get(sid)
+                if cloud_val is not None:
+                    cloud_pct = normalize_cloud_cover_pct(cloud_val)
+                    if cloud_pct is not None:
+                        entry["cloudCover"] = float(cloud_pct)
+
+                precip_val = extracted.get("precip", {}).get(sid)
+                if precip_val is not None and math.isfinite(precip_val):
+                    precip_accum_by_spot[sid][step_h] = (hour_key, max(0.0, float(precip_val)))
+
                 if entry:
                     per_spot[sid]["hourly"][hour_key] = entry
 
         await asyncio.gather(*(_process_step(step_h) for step_h in target_steps))
+        _apply_accumulated_precip_3h(per_spot, precip_accum_by_spot)
         return 200, per_spot
 
     async def _fetch_cycle_legacy(
@@ -859,19 +964,20 @@ class DwdIconEuConnector(BaseConnector):
         min_complete_steps = math.ceil(0.9 * expected_full_steps)
         selected: Optional[dict[str, Any]] = None
         best_partial: Optional[dict[str, Any]] = None
+        all_legacy_params = {**_LEGACY_PARAMS, **_LEGACY_WEATHER_PARAMS}
 
         for idx, (_approx_dt, hh) in enumerate(candidate_runs):
             html_results = await asyncio.gather(
                 *(
                     self._fetch_text(client, f"{base_url}/{hh}/{param_dir}/")
-                    for param_dir in _LEGACY_PARAMS.values()
+                    for param_dir in all_legacy_params.values()
                 )
             )
             by_param_runs: dict[str, dict[int, str]] = {}
             latest_stamp: Optional[str] = None
             parsed_per_param = {
                 key: parse_legacy_files(html) if html else {}
-                for key, (_st, html) in zip(_LEGACY_PARAMS.keys(), html_results)
+                for key, (_st, html) in zip(all_legacy_params.keys(), html_results)
             }
             all_stamps = sorted(
                 set(parsed_per_param["u"])
@@ -883,7 +989,7 @@ class DwdIconEuConnector(BaseConnector):
                 continue
 
             latest_stamp = all_stamps[0]
-            for key in _LEGACY_PARAMS:
+            for key in all_legacy_params:
                 by_param_runs[key] = parsed_per_param[key].get(latest_stamp, {})
 
             common_core = sorted(
@@ -937,19 +1043,23 @@ class DwdIconEuConnector(BaseConnector):
             }
             for spot in target_spots
         }
+        precip_accum_by_spot: dict[str, dict[int, tuple[str, float]]] = {
+            spot.id: {} for spot in target_spots
+        }
 
         async def _process_step(step_h: int) -> None:
             hour_key = _to_madrid_hour_key(run_dt + timedelta(hours=step_h))
             param_keys = ["u", "v", "pmsl"]
-            if step_h in steps_by_key["gust"]:
-                param_keys.append("gust")
+            for opt_key in ("gust", "t2m", "precip", "cloud"):
+                if step_h in steps_by_key.get(opt_key, {}):
+                    param_keys.append(opt_key)
 
             results = await asyncio.gather(
                 *(
                     self._download_and_extract_step(
                         client,
                         sem,
-                        f"{base_url}/{run_dir}/{_LEGACY_PARAMS[k]}/{steps_by_key[k][step_h]}",
+                        f"{base_url}/{run_dir}/{all_legacy_params[k]}/{steps_by_key[k][step_h]}",
                         target_spots,
                     )
                     for k in param_keys
@@ -982,10 +1092,27 @@ class DwdIconEuConnector(BaseConnector):
                     if hpa is not None:
                         entry["pressure"] = hpa
 
+                t2m_val = extracted.get("t2m", {}).get(sid)
+                if t2m_val is not None:
+                    temp_c = kelvin_to_celsius(t2m_val)
+                    if temp_c is not None:
+                        entry["airTemp"] = temp_c
+
+                cloud_val = extracted.get("cloud", {}).get(sid)
+                if cloud_val is not None:
+                    cloud_pct = normalize_cloud_cover_pct(cloud_val)
+                    if cloud_pct is not None:
+                        entry["cloudCover"] = float(cloud_pct)
+
+                precip_val = extracted.get("precip", {}).get(sid)
+                if precip_val is not None and math.isfinite(precip_val):
+                    precip_accum_by_spot[sid][step_h] = (hour_key, max(0.0, float(precip_val)))
+
                 if entry:
                     per_spot[sid]["hourly"][hour_key] = entry
 
         await asyncio.gather(*(_process_step(step_h) for step_h in target_steps))
+        _apply_accumulated_precip_3h(per_spot, precip_accum_by_spot)
         return per_spot
 
     async def _load_cycle_data(self, extra_spot: Optional[Spot] = None) -> dict[str, dict[str, Any]]:
