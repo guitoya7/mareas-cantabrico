@@ -36,6 +36,13 @@ export type PressureTrend = 'up' | 'down' | 'steady';
 export type ReliabilityLevel = 'high' | 'medium' | 'low';
 export type TrafficLight = 'green' | 'amber' | 'red';
 export type ProfileMode = 'pescador' | 'surfista';
+export type WeatherCode =
+  | 'clear'
+  | 'partly-cloudy'
+  | 'cloudy'
+  | 'rain'
+  | 'heavy-rain'
+  | 'storm';
 
 export interface ForecastSlot {
   /** Index from 0 to 127 */
@@ -94,6 +101,14 @@ export interface ForecastSlot {
   currentSpeed?: number | null;
   /** Ocean surface current direction in degrees */
   currentDirection?: number | null;
+  /** Coastal air temperature at 2m in °C */
+  airTemp?: number | null;
+  /** 3-hour accumulated precipitation in mm */
+  precipitationMm?: number | null;
+  /** Total cloud cover percentage (0 - 100) */
+  cloudCover?: number | null;
+  /** Normalized coastal sky condition code */
+  weatherCode?: WeatherCode | null;
 }
 
 export interface TideExtreme {
@@ -152,6 +167,14 @@ export interface ForecastDaySummary {
   confidenceScore?: number | null;
   /** Inter-model spread metrics from self-hosted backend */
   modelSpread?: ModelSpread | null;
+  /** Minimum daily coastal air temperature in °C */
+  tempMin?: number | null;
+  /** Maximum daily coastal air temperature in °C */
+  tempMax?: number | null;
+  /** Daily accumulated precipitation in mm */
+  precipitationSumMm?: number | null;
+  /** Representative daytime coastal sky condition */
+  weatherCode?: WeatherCode | null;
   slots: ForecastSlot[];
 }
 

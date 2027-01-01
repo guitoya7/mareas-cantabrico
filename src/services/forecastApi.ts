@@ -12,6 +12,7 @@ import type {
   SpotId,
   TideExtreme,
   TideSample,
+  WeatherCode,
 } from '../types/forecast';
 import { defaultTideService, type TideService } from './tideService';
 
@@ -58,11 +59,23 @@ interface OpenMeteoForecastResponse {
     wind_direction_10m_gfs_seamless?: Array<number | null>;
     pressure_msl_ecmwf_ifs025?: Array<number | null>;
     pressure_msl_gfs_seamless?: Array<number | null>;
+    temperature_2m_ecmwf_ifs025?: Array<number | null>;
+    temperature_2m_gfs_seamless?: Array<number | null>;
+    precipitation_ecmwf_ifs025?: Array<number | null>;
+    precipitation_gfs_seamless?: Array<number | null>;
+    cloud_cover_ecmwf_ifs025?: Array<number | null>;
+    cloud_cover_gfs_seamless?: Array<number | null>;
+    weather_code_ecmwf_ifs025?: Array<number | null>;
+    weather_code_gfs_seamless?: Array<number | null>;
     // Fallback unsuffixed keys if API ever returns single model
     wind_speed_10m?: Array<number | null>;
     wind_gusts_10m?: Array<number | null>;
     wind_direction_10m?: Array<number | null>;
     pressure_msl?: Array<number | null>;
+    temperature_2m?: Array<number | null>;
+    precipitation?: Array<number | null>;
+    cloud_cover?: Array<number | null>;
+    weather_code?: Array<number | null>;
   };
 }
 
@@ -146,12 +159,158 @@ function round1(val: number): number {
   return Math.round(val * 10) / 10;
 }
 
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
 function isValidNum(v: number | null | undefined): v is number {
   return typeof v === 'number' && Number.isFinite(v);
+}
+
+const VALID_WEATHER_CODES = new Set<WeatherCode>([
+  'clear',
+  'partly-cloudy',
+  'cloudy',
+  'rain',
+  'heavy-rain',
+  'storm',
+]);
+
+function isValidWeatherCode(value: unknown): value is WeatherCode {
+  return typeof value === 'string' && VALID_WEATHER_CODES.has(value as WeatherCode);
+}
+
+const WEATHER_SEVERITY: Record<WeatherCode, number> = {
+  clear: 0,
+  'partly-cloudy': 1,
+  cloudy: 2,
+  rain: 3,
+  'heavy-rain': 4,
+  storm: 5,
+};
+
+function mapWmoWeatherCode(wmo: number | null | undefined): WeatherCode | null {
+  if (!isValidNum(wmo)) return null;
+  const code = Math.round(wmo);
+  if (code >= 95) return 'storm';
+  if (code === 65 || code === 67 || code === 75 || code === 82 || code === 86) {
+    return 'heavy-rain';
+  }
+  if (
+    (code >= 51 && code <= 67) ||
+    (code >= 71 && code <= 77) ||
+    (code >= 80 && code <= 86)
+  ) {
+    return 'rain';
+  }
+  if (code === 3 || code === 45 || code === 48) return 'cloudy';
+  if (code === 1 || code === 2) return 'partly-cloudy';
+  if (code === 0) return 'clear';
+  return null;
+}
+
+function deriveSlotWeatherCode(
+  wmoPrimary: number | null | undefined,
+  wmoSecondary: number | null | undefined,
+  precipitationMm: number | null,
+  cloudCover: number | null
+): WeatherCode | null {
+  const mappedPrimary = mapWmoWeatherCode(wmoPrimary);
+  const mappedSecondary = mapWmoWeatherCode(wmoSecondary);
+
+  let code: WeatherCode | null = null;
+  if (mappedPrimary && mappedSecondary) {
+    code =
+      WEATHER_SEVERITY[mappedPrimary] >= WEATHER_SEVERITY[mappedSecondary]
+        ? mappedPrimary
+        : mappedSecondary;
+  } else {
+    code = mappedPrimary ?? mappedSecondary;
+  }
+
+  if (code === null) {
+    if (precipitationMm === null && cloudCover === null) return null;
+    if (precipitationMm !== null && precipitationMm >= 3.0) return 'heavy-rain';
+    if (precipitationMm !== null && precipitationMm >= 0.3) return 'rain';
+    if (cloudCover !== null) {
+      if (cloudCover >= 75) return 'cloudy';
+      if (cloudCover >= 30) return 'partly-cloudy';
+      return 'clear';
+    }
+    return 'clear';
+  }
+
+  // Upgrade sky icon if 3h precipitation accumulation exceeds thresholds
+  if (precipitationMm !== null) {
+    if (precipitationMm >= 3.0 && WEATHER_SEVERITY[code] < WEATHER_SEVERITY['heavy-rain']) {
+      return 'heavy-rain';
+    }
+    if (precipitationMm >= 0.3 && WEATHER_SEVERITY[code] < WEATHER_SEVERITY.rain) {
+      return 'rain';
+    }
+  }
+
+  return code;
+}
+
+function deriveDailyWeatherSummary(daySlots: ForecastSlot[]): {
+  tempMin: number | null;
+  tempMax: number | null;
+  precipitationSumMm: number | null;
+  weatherCode: WeatherCode | null;
+} {
+  const temps = daySlots.map((s) => s.airTemp).filter(isValidNum);
+  const tempMin = temps.length > 0 ? round1(Math.min(...temps)) : null;
+  const tempMax = temps.length > 0 ? round1(Math.max(...temps)) : null;
+
+  const precips = daySlots.map((s) => s.precipitationMm).filter(isValidNum);
+  const precipitationSumMm =
+    precips.length > 0 ? round2(precips.reduce((acc, p) => acc + Math.max(0, p), 0)) : null;
+
+  // Prioritize daytime slots for representative sky icon, fall back to all slots
+  const daytimeCodes = daySlots
+    .filter((s) => !s.isNight && isValidWeatherCode(s.weatherCode))
+    .map((s) => s.weatherCode as WeatherCode);
+  const candidateCodes =
+    daytimeCodes.length > 0
+      ? daytimeCodes
+      : daySlots
+          .filter((s) => isValidWeatherCode(s.weatherCode))
+          .map((s) => s.weatherCode as WeatherCode);
+
+  let weatherCode: WeatherCode | null = null;
+  if (candidateCodes.length > 0) {
+    if (candidateCodes.includes('storm')) {
+      weatherCode = 'storm';
+    } else if (candidateCodes.includes('heavy-rain')) {
+      weatherCode = 'heavy-rain';
+    } else if (candidateCodes.includes('rain')) {
+      weatherCode = 'rain';
+    } else {
+      const counts = new Map<WeatherCode, number>();
+      for (const c of candidateCodes) {
+        counts.set(c, (counts.get(c) ?? 0) + 1);
+      }
+      let best: WeatherCode = candidateCodes[0];
+      let bestCount = -1;
+      for (const [c, count] of counts.entries()) {
+        if (
+          count > bestCount ||
+          (count === bestCount && WEATHER_SEVERITY[c] > WEATHER_SEVERITY[best])
+        ) {
+          best = c;
+          bestCount = count;
+        }
+      }
+      weatherCode = best;
+    }
+  }
+
+  return { tempMin, tempMax, precipitationSumMm, weatherCode };
 }
 
 /**
@@ -339,6 +498,72 @@ function transformOpenMeteoToSpotForecast(
       const windModelDiff =
         isValidNum(ecmwfWind) && isValidNum(gfsWind) ? Math.abs(ecmwfWind - gfsWind) : null;
 
+      // Extract coastal weather (air temperature, 3h precipitation, cloud cover, WMO weather code)
+      const ecmwfTemp =
+        wIdx !== undefined
+          ? (weatherHourly.temperature_2m_ecmwf_ifs025?.[wIdx] ??
+            weatherHourly.temperature_2m?.[wIdx] ??
+            null)
+          : null;
+      const gfsTemp =
+        wIdx !== undefined ? (weatherHourly.temperature_2m_gfs_seamless?.[wIdx] ?? null) : null;
+      const airTempAvg = consensusAverage(ecmwfTemp, gfsTemp);
+      const airTemp = airTempAvg !== null ? round1(airTempAvg) : null;
+
+      const ecmwfCloud =
+        wIdx !== undefined
+          ? (weatherHourly.cloud_cover_ecmwf_ifs025?.[wIdx] ??
+            weatherHourly.cloud_cover?.[wIdx] ??
+            null)
+          : null;
+      const gfsCloud =
+        wIdx !== undefined ? (weatherHourly.cloud_cover_gfs_seamless?.[wIdx] ?? null) : null;
+      const cloudAvg = consensusAverage(ecmwfCloud, gfsCloud);
+      const cloudCover = cloudAvg !== null ? Math.round(clamp(cloudAvg, 0, 100)) : null;
+
+      // Sum precipitation across the 3-hour window per model before averaging (handles hourly + 3-hourly grids)
+      let ecmwfPrecipSum = 0;
+      let ecmwfPrecipCount = 0;
+      let gfsPrecipSum = 0;
+      let gfsPrecipCount = 0;
+      for (let hOffset = 0; hOffset < HOURS_PER_SLOT; hOffset++) {
+        const subHour = hour + hOffset;
+        if (subHour >= 24) break;
+        const subIsoKey = `${dateKey}T${String(subHour).padStart(2, '0')}:00`;
+        const subIdx = weatherIndexByTime.get(subIsoKey);
+        if (subIdx === undefined) continue;
+
+        const pEcmwf =
+          weatherHourly.precipitation_ecmwf_ifs025?.[subIdx] ??
+          weatherHourly.precipitation?.[subIdx] ??
+          null;
+        if (isValidNum(pEcmwf)) {
+          ecmwfPrecipSum += Math.max(0, pEcmwf);
+          ecmwfPrecipCount++;
+        }
+
+        const pGfs = weatherHourly.precipitation_gfs_seamless?.[subIdx] ?? null;
+        if (isValidNum(pGfs)) {
+          gfsPrecipSum += Math.max(0, pGfs);
+          gfsPrecipCount++;
+        }
+      }
+      const precipAvg = consensusAverage(
+        ecmwfPrecipCount > 0 ? ecmwfPrecipSum : null,
+        gfsPrecipCount > 0 ? gfsPrecipSum : null
+      );
+      const precipitationMm = precipAvg !== null ? round2(Math.max(0, precipAvg)) : null;
+
+      const ecmwfWmo =
+        wIdx !== undefined
+          ? (weatherHourly.weather_code_ecmwf_ifs025?.[wIdx] ??
+            weatherHourly.weather_code?.[wIdx] ??
+            null)
+          : null;
+      const gfsWmo =
+        wIdx !== undefined ? (weatherHourly.weather_code_gfs_seamless?.[wIdx] ?? null) : null;
+      const weatherCode = deriveSlotWeatherCode(ecmwfWmo, gfsWmo, precipitationMm, cloudCover);
+
       // Extract Marine wave values
       const rawWaveH = mIdx !== undefined ? marineHourly?.wave_height?.[mIdx] : null;
       const rawWaveT = mIdx !== undefined ? marineHourly?.wave_period?.[mIdx] : null;
@@ -375,6 +600,10 @@ function transformOpenMeteoToSpotForecast(
           windDirection,
           pressure,
           tideHeight,
+          airTemp,
+          precipitationMm,
+          cloudCover,
+          weatherCode,
         },
         windModelDiff,
       });
@@ -424,6 +653,7 @@ function transformOpenMeteoToSpotForecast(
       .map((t) => t.height);
     const tideRange = dayTides.length ? Math.max(...dayTides) - Math.min(...dayTides) : 2.8;
     const tideCoeff = Math.round(clamp((tideRange / 4.15) * 100, 34, 108));
+    const dayWeather = deriveDailyWeatherSummary(daySlots);
 
     days.push({
       dayIndex,
@@ -440,6 +670,7 @@ function transformOpenMeteoToSpotForecast(
       maxPower,
       tideCoeff,
       reliability,
+      ...dayWeather,
       slots: daySlots,
     });
   }
@@ -571,6 +802,7 @@ function buildDaysFromSlots(
 
     const tideCoeff = calculateTideCoeffForDay(tideSamples, dayIndex);
     const reliability: ReliabilityLevel = dayIndex <= 2 ? 'high' : dayIndex <= 6 ? 'medium' : 'low';
+    const dayWeather = deriveDailyWeatherSummary(daySlots);
 
     days.push({
       dayIndex,
@@ -587,6 +819,7 @@ function buildDaysFromSlots(
       maxPower,
       tideCoeff,
       reliability,
+      ...dayWeather,
       slots: daySlots,
     });
   }
@@ -641,19 +874,35 @@ function normalizeSelfHostedForecast(
         : interpolateTideFromSamples(tideSamples, slot.hoursFromStart)
       : fallbackTides!.evaluateAtHour(slot.hoursFromStart),
     ...(!hasServerTides ? { astronomicalTideHeight: null } : {}),
+    airTemp: isValidNum(slot.airTemp) ? round1(slot.airTemp) : null,
+    precipitationMm: isValidNum(slot.precipitationMm) ? round2(Math.max(0, slot.precipitationMm)) : null,
+    cloudCover: isValidNum(slot.cloudCover) ? Math.round(clamp(slot.cloudCover, 0, 100)) : null,
+    weatherCode: isValidWeatherCode(slot.weatherCode) ? slot.weatherCode : null,
   }));
 
   const slotsByIndex = new Map<number, ForecastSlot>(slots.map((s) => [s.index, s]));
 
   let days: ForecastDaySummary[];
   if (Array.isArray(payload.days) && payload.days.length > 0) {
-    days = payload.days.map((day) => ({
-      ...day,
-      ...(!hasServerTides ? { tideCoeff: calculateTideCoeffForDay(tideSamples, day.dayIndex) } : {}),
-      slots: Array.isArray(day.slots)
+    days = payload.days.map((day) => {
+      const daySlots = Array.isArray(day.slots)
         ? day.slots.map((ds) => slotsByIndex.get(ds.index) ?? ds)
-        : slots.filter((s) => s.dayIndex === day.dayIndex),
-    }));
+        : slots.filter((s) => s.dayIndex === day.dayIndex);
+      const derivedWeather = deriveDailyWeatherSummary(daySlots);
+      return {
+        ...day,
+        ...(!hasServerTides ? { tideCoeff: calculateTideCoeffForDay(tideSamples, day.dayIndex) } : {}),
+        tempMin: isValidNum(day.tempMin) ? round1(day.tempMin) : derivedWeather.tempMin,
+        tempMax: isValidNum(day.tempMax) ? round1(day.tempMax) : derivedWeather.tempMax,
+        precipitationSumMm: isValidNum(day.precipitationSumMm)
+          ? round2(Math.max(0, day.precipitationSumMm))
+          : derivedWeather.precipitationSumMm,
+        weatherCode: isValidWeatherCode(day.weatherCode)
+          ? day.weatherCode
+          : derivedWeather.weatherCode,
+        slots: daySlots,
+      };
+    });
   } else {
     days = buildDaysFromSlots(slots, startDate, tideSamples);
   }
@@ -816,7 +1065,8 @@ export async function fetchSpotForecast(
   const forecastParams = new URLSearchParams({
     latitude: String(spot.lat),
     longitude: String(spot.lon),
-    hourly: 'wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl',
+    hourly:
+      'wind_speed_10m,wind_gusts_10m,wind_direction_10m,pressure_msl,temperature_2m,precipitation,cloud_cover,weather_code',
     models: 'ecmwf_ifs025,gfs_seamless',
     wind_speed_unit: 'kmh',
     forecast_days: String(TOTAL_DAYS),

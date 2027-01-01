@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ForecastDaySummary, TrafficLight } from '../types/forecast';
 import { getReliabilityMeta, getTrafficLightStyles } from '../utils/forecastRules';
+import { ReliabilitySignalBars, WeatherIcon } from './WeatherVisuals';
 
 interface DayStripItem {
   day: ForecastDaySummary;
@@ -11,6 +12,10 @@ interface DayStripProps {
   items: DayStripItem[];
   activeDayIndex: number;
   onSelectDay: (dayIndex: number) => void;
+}
+
+function isFiniteNum(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
 }
 
 export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) {
@@ -34,26 +39,25 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
   return (
     <section
       aria-label="Resumen de 16 días"
-      className="border-b border-[#1E293B] bg-[#0B1120] py-2.5"
+      className="border-b border-slate-800/70 bg-[#0B1120] py-2"
     >
-      <div className="mb-1.5 flex items-center justify-between px-3">
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-3">
         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
           Ventanas 16 días
         </span>
-        <div className="flex items-center gap-2.5 text-[10px] font-medium text-slate-400">
+        <div className="flex items-center gap-2 text-[9.5px] font-medium text-slate-400">
           <span className="inline-flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Alta
+            Buena
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-            Media
+            Justa
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-            Baja
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            Mal
           </span>
-          <span className="text-slate-500">· Fiab.</span>
         </div>
       </div>
 
@@ -65,6 +69,8 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
           const isActive = idx === activeDayIndex;
           const tl = getTrafficLightStyles(status);
           const rel = getReliabilityMeta(day.reliability);
+          const hasTempMax = isFiniteNum(day.tempMax);
+          const hasWeatherInfo = Boolean(day.weatherCode) || hasTempMax;
 
           return (
             <button
@@ -74,46 +80,71 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               }}
               type="button"
               onClick={() => onSelectDay(idx)}
-              className={`group relative flex w-[76px] shrink-0 flex-col overflow-hidden rounded-xl border p-2 text-left transition-all active:scale-[0.97] ${
+              aria-pressed={isActive}
+              className={`group relative flex w-[88px] shrink-0 flex-col overflow-hidden rounded-xl border px-2 pb-2 pt-2.5 text-left transition-all active:scale-[0.97] ${
                 isActive
                   ? tl.activeCard
-                  : 'border-[#1E293B] bg-[#131C31] hover:border-slate-600'
+                  : 'border-slate-800/85 bg-[#131C31] hover:border-slate-700'
               }`}
             >
-              {/* Top traffic-light indicator bar */}
+              {/* Top traffic-light indicator bar — strictly for sea state */}
               <span className={`absolute inset-x-0 top-0 h-[3px] ${tl.bar}`} />
 
-              {/* Row 1: Day label + Reliability dot */}
-              <div className="mt-0.5 flex items-center justify-between gap-1">
+              {/* Row 1: Day label + Neutral Reliability Signal Bars */}
+              <div className="flex items-center justify-between gap-1">
                 <span
-                  className={`tnum text-[11px] font-bold leading-none ${
+                  className={`tnum truncate text-[11px] font-bold leading-none ${
                     isActive ? 'text-white' : 'text-slate-200'
                   }`}
                 >
                   {day.shortLabel}
                 </span>
                 <span
-                  title={rel.label}
+                  title={
+                    isFiniteNum(day.confidenceScore)
+                      ? `${rel.label} (${Math.round(day.confidenceScore)}%)`
+                      : rel.label
+                  }
                   aria-label={rel.label}
-                  className={`h-2 w-2 shrink-0 rounded-full ring-2 ring-[#0B1120] ${rel.dotClass}`}
-                />
-              </div>
-
-              {/* Row 2: Max Wave */}
-              <div className="mt-2 flex items-baseline justify-between">
-                <span className="text-[9px] font-semibold uppercase text-slate-400">Ola</span>
-                <span className="tnum text-[12px] font-extrabold leading-none text-sky-300">
-                  {day.maxWave.toFixed(1)}
-                  <span className="ml-0.5 text-[9px] font-semibold text-slate-400">m</span>
+                  className="shrink-0"
+                >
+                  <ReliabilitySignalBars level={day.reliability} size="xs" />
                 </span>
               </div>
 
-              {/* Row 3: Max Wind */}
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-[9px] font-semibold uppercase text-slate-400">Vie</span>
-                <span className="tnum text-[11px] font-bold leading-none text-slate-200">
+              {/* Row 2: Sky Icon + Max Air Temp (hidden cleanly if unavailable) */}
+              {hasWeatherInfo && (
+                <div className="mt-1.5 flex items-center justify-between gap-1 rounded-md bg-[#0B1120]/45 px-1.5 py-0.5">
+                  <WeatherIcon
+                    code={day.weatherCode}
+                    isNight={false}
+                    className="h-3.5 w-3.5"
+                  />
+                  {hasTempMax && (
+                    <span className="tnum text-[10.5px] font-semibold leading-none text-slate-200">
+                      {Math.round(day.tempMax!)}°
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Row 3: Max Wave */}
+              <div
+                className={`${hasWeatherInfo ? 'mt-1.5' : 'mt-2'} flex items-baseline justify-between gap-1`}
+              >
+                <span className="text-[9px] font-semibold uppercase text-slate-500">Ola</span>
+                <span className="tnum whitespace-nowrap text-[12px] font-extrabold leading-none text-sky-300">
+                  {day.maxWave.toFixed(1)}
+                  <span className="ml-0.5 text-[8.5px] font-medium text-slate-400">m</span>
+                </span>
+              </div>
+
+              {/* Row 4: Max Wind with full km/h unit */}
+              <div className="mt-1 flex items-baseline justify-between gap-1">
+                <span className="text-[9px] font-semibold uppercase text-slate-500">Vie</span>
+                <span className="tnum whitespace-nowrap text-[11px] font-bold leading-none text-slate-100">
                   {Math.round(day.maxWind)}
-                  <span className="ml-0.5 text-[9px] font-medium text-slate-400">k</span>
+                  <span className="ml-0.5 text-[8px] font-medium text-slate-400">km/h</span>
                 </span>
               </div>
             </button>

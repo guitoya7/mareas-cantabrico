@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { TideExtreme, TideSample } from '../types/forecast';
+import type { ForecastDaySummary, ForecastSlot, TideExtreme, TideSample } from '../types/forecast';
 
 interface TideCurveSvgProps {
   samples: TideSample[];
@@ -7,6 +7,8 @@ interface TideCurveSvgProps {
   totalSlots: number;
   colWidth: number;
   height?: number;
+  days?: ForecastDaySummary[];
+  selectedSlot?: ForecastSlot | null;
 }
 
 const MIN_TIDE_M = 0.0;
@@ -40,12 +42,33 @@ function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
   return d;
 }
 
+function interpolateTideAtHour(samples: TideSample[], hoursFromStart: number): number | null {
+  if (samples.length === 0) return null;
+  if (hoursFromStart <= samples[0].hoursFromStart) return samples[0].height;
+  const last = samples[samples.length - 1];
+  if (hoursFromStart >= last.hoursFromStart) return last.height;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    if (hoursFromStart >= a.hoursFromStart && hoursFromStart <= b.hoursFromStart) {
+      const span = b.hoursFromStart - a.hoursFromStart;
+      if (span <= 0) return a.height;
+      const t = (hoursFromStart - a.hoursFromStart) / span;
+      return a.height + (b.height - a.height) * t;
+    }
+  }
+  return last.height;
+}
+
 export function TideCurveSvg({
   samples,
   extremes,
   totalSlots,
   colWidth,
   height = 108,
+  days = [],
+  selectedSlot = null,
 }: TideCurveSvgProps) {
   const totalWidth = totalSlots * colWidth;
   const plotHeight = height - PAD_TOP - PAD_BOTTOM;
@@ -54,7 +77,7 @@ export function TideCurveSvg({
   const metersToY = (m: number) =>
     PAD_TOP + (1 - (m - MIN_TIDE_M) / (MAX_TIDE_M - MIN_TIDE_M)) * plotHeight;
 
-  const { linePath, areaPath, dayDividers, currentHourX } = useMemo(() => {
+  const { linePath, areaPath, dayDividers, currentHourX, currentHourY } = useMemo(() => {
     const pts = samples.map((s) => ({
       x: hourToX(s.hoursFromStart),
       y: metersToY(s.height),
@@ -66,22 +89,40 @@ export function TideCurveSvg({
     const area = `${line} L ${lastX.toFixed(1)} ${height} L ${firstX.toFixed(1)} ${height} Z`;
 
     const totalDays = Math.floor(totalSlots / 8);
-    const dividers: number[] = [];
+    const dividers: Array<{ dayIndex: number; x: number; label: string }> = [];
     for (let d = 1; d < totalDays; d++) {
-      dividers.push(d * 8 * colWidth);
+      dividers.push({
+        dayIndex: d,
+        x: d * 8 * colWidth,
+        label: days[d]?.shortLabel ?? '',
+      });
     }
 
     const now = new Date();
     const nowHours = now.getHours() + now.getMinutes() / 60;
     const nowX = hourToX(nowHours);
+    const nowHeight = interpolateTideAtHour(samples, nowHours);
+    const nowY = nowHeight !== null ? metersToY(nowHeight) : null;
 
     return {
       linePath: line,
       areaPath: area,
       dayDividers: dividers,
       currentHourX: nowX,
+      currentHourY: nowY,
     };
-  }, [samples, totalSlots, colWidth, height, totalWidth, plotHeight]);
+  }, [samples, totalSlots, colWidth, height, totalWidth, plotHeight, days]);
+
+  const selectedPoint = useMemo(() => {
+    if (!selectedSlot) return null;
+    const x = hourToX(selectedSlot.hoursFromStart);
+    const sampleH = interpolateTideAtHour(samples, selectedSlot.hoursFromStart);
+    const tideM = Number.isFinite(selectedSlot.tideHeight)
+      ? selectedSlot.tideHeight
+      : (sampleH ?? 2.2);
+    const y = metersToY(tideM);
+    return { x, y, tideM };
+  }, [selectedSlot, samples, colWidth, plotHeight]);
 
   return (
     <svg
@@ -94,8 +135,8 @@ export function TideCurveSvg({
     >
       <defs>
         <linearGradient id="tideAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.34" />
-          <stop offset="65%" stopColor="#0284C7" stopOpacity="0.12" />
+          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.30" />
+          <stop offset="65%" stopColor="#0284C7" stopOpacity="0.10" />
           <stop offset="100%" stopColor="#0B1120" stopOpacity="0.02" />
         </linearGradient>
         <linearGradient id="tideStrokeGrad" x1="0" y1="0" x2="0" y2="1">
@@ -117,36 +158,74 @@ export function TideCurveSvg({
             stroke="#1E293B"
             strokeWidth="1"
             strokeDasharray="3 4"
-            opacity="0.7"
+            opacity="0.65"
           />
         );
       })}
 
-      {/* Midnight day dividers aligned with table columns */}
-      {dayDividers.map((x) => (
-        <line
-          key={x}
-          x1={x}
-          x2={x}
-          y1={0}
-          y2={height}
-          stroke="#334155"
-          strokeWidth="1"
-          opacity="0.75"
-        />
+      {/* Midnight day dividers aligned with table columns + discreet next-day markers */}
+      {dayDividers.map((div) => (
+        <g key={div.dayIndex}>
+          <line
+            x1={div.x}
+            x2={div.x}
+            y1={0}
+            y2={height}
+            stroke="#334155"
+            strokeWidth="1"
+            opacity="0.7"
+          />
+          {div.label && (
+            <text
+              x={div.x + 5}
+              y={11}
+              fill="#64748B"
+              fontSize="8.5"
+              fontWeight="700"
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {div.label}
+            </text>
+          )}
+        </g>
       ))}
 
-      {/* Current time subtle indicator on Day 0 */}
-      <line
-        x1={currentHourX}
-        x2={currentHourX}
-        y1={0}
-        y2={height}
-        stroke="#38BDF8"
-        strokeWidth="1.25"
-        strokeDasharray="2 3"
-        opacity="0.65"
-      />
+      {/* Selected slot translucent column band */}
+      {selectedPoint && (
+        <rect
+          x={selectedPoint.x - colWidth / 2}
+          y={0}
+          width={colWidth}
+          height={height}
+          fill="#38BDF8"
+          opacity="0.09"
+        />
+      )}
+
+      {/* Subtle vertical "current hour" line on Day 0 */}
+      <g>
+        <line
+          x1={currentHourX}
+          x2={currentHourX}
+          y1={0}
+          y2={height}
+          stroke="#94A3B8"
+          strokeWidth="1"
+          strokeDasharray="2 3"
+          opacity="0.55"
+        />
+        {currentHourY !== null && (
+          <circle
+            cx={currentHourX}
+            cy={currentHourY}
+            r={3}
+            fill="#E2E8F0"
+            stroke="#0B1120"
+            strokeWidth="1.5"
+            opacity="0.85"
+          />
+        )}
+      </g>
 
       {/* Filled ocean tide curve */}
       <path d={areaPath} fill="url(#tideAreaGrad)" />
@@ -207,6 +286,30 @@ export function TideCurveSvg({
           </g>
         );
       })}
+
+      {/* Highlighted selected slot marker on the tide curve */}
+      {selectedPoint && (
+        <g>
+          <line
+            x1={selectedPoint.x}
+            x2={selectedPoint.x}
+            y1={0}
+            y2={height}
+            stroke="#38BDF8"
+            strokeWidth="1.4"
+            opacity="0.75"
+          />
+          <circle cx={selectedPoint.x} cy={selectedPoint.y} r={7.5} fill="#38BDF8" opacity="0.24" />
+          <circle
+            cx={selectedPoint.x}
+            cy={selectedPoint.y}
+            r={4}
+            fill="#38BDF8"
+            stroke="#0B1120"
+            strokeWidth="1.75"
+          />
+        </g>
+      )}
     </svg>
   );
 }

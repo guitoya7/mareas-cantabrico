@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Compass, Radio } from 'lucide-react';
+import { ChevronRight, CloudRain, Info, Radio } from 'lucide-react';
 import { BestSpotModal } from './components/BestSpotModal';
 import { CoastalAlertBanner } from './components/CoastalAlertBanner';
 import { DayStrip } from './components/DayStrip';
@@ -8,6 +8,12 @@ import { Header } from './components/Header';
 import { ReliabilityPopover } from './components/ReliabilityPopover';
 import { SlotDetailDrawer } from './components/SlotDetailDrawer';
 import { ThresholdDrawer } from './components/ThresholdDrawer';
+import {
+  getShortReliabilityLabel,
+  getWeatherLabel,
+  ReliabilitySignalBars,
+  WeatherIcon,
+} from './components/WeatherVisuals';
 import { getMockForecast } from './data/mockForecast';
 import { SPOTS } from './data/spots';
 import { fetchSpotForecast, getCachedForecast } from './services/forecastApi';
@@ -22,6 +28,10 @@ import { rankBestSpotsNext24h } from './utils/spotAdvisor';
 
 const STORAGE_KEY_PROFILE = 'cantabrico_mar_profile_v1';
 const STORAGE_KEY_SPOT = 'cantabrico_mar_spot_v1';
+
+function isFiniteNum(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
 
 function loadSavedProfile(): UserProfileConfig {
   try {
@@ -132,7 +142,7 @@ export function App() {
     };
   }, []);
 
-  // Load real Open-Meteo data (with 3h localStorage cache + offline fallback)
+  // Load real forecast data (self-hosted -> Open-Meteo -> cache -> mock)
   useEffect(() => {
     let cancelled = false;
 
@@ -235,8 +245,14 @@ export function App() {
   const activeDayStatus = dayStatuses[activeDayIndex] ?? 'amber';
   const activeTl = getTrafficLightStyles(activeDayStatus);
   const activeRel = getReliabilityMeta(activeDay.reliability);
-  const hasConfidenceScore =
-    typeof activeDay.confidenceScore === 'number' && Number.isFinite(activeDay.confidenceScore);
+  const hasConfidenceScore = isFiniteNum(activeDay.confidenceScore);
+
+  const hasDayTempMin = isFiniteNum(activeDay.tempMin);
+  const hasDayTempMax = isFiniteNum(activeDay.tempMax);
+  const hasDayTemp = hasDayTempMin || hasDayTempMax;
+  const hasDayRain =
+    isFiniteNum(activeDay.precipitationSumMm) && activeDay.precipitationSumMm > 0.2;
+  const hasDayWeather = Boolean(activeDay.weatherCode) || hasDayTemp || hasDayRain;
 
   const liveBuoy =
     activeDayIndex === 0 && forecast.realtimeBuoy && !forecast.realtimeBuoy.isStale
@@ -267,14 +283,15 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[#070B16]">
-      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-[#1E293B]/80 bg-[#0B1120] shadow-2xl shadow-black/70">
-        {/* 1. Sticky Header */}
+      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-slate-800/70 bg-[#0B1120] shadow-2xl shadow-black/70">
+        {/* 1. Sticky Compact Header */}
         <Header
           spots={SPOTS}
           selectedSpot={forecast.spot}
           onSelectSpot={handleSelectSpot}
           activeProfile={profileConfig.activeProfile}
           onOpenProfileDrawer={() => setDrawerOpen(true)}
+          onOpenBestSpot={handleOpenBestSpot}
           fetchedAt={forecast.fetchedAt}
           nowTick={nowTick}
           dataSource={forecast.source}
@@ -293,62 +310,124 @@ export function App() {
           onSelectDay={handleSelectDay}
         />
 
-        {/* Compact Active Day Context Bar */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#1E293B] bg-[#131C31]/70 px-3 py-1.5 text-[11px]">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-bold text-slate-100">{activeDay.fullLabel}</span>
-            <span
-              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${activeTl.badge}`}
-            >
-              {activeTl.label}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setReliabilityOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#1E293B] bg-[#0B1120]/80 px-2 py-0.5 transition-colors hover:border-sky-400/50 hover:bg-[#131C31] active:scale-[0.98]"
-            aria-label={`Ver detalle de ${activeRel.label}`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${activeRel.dotClass}`} />
-            <span className={`tnum text-[10px] font-semibold ${activeRel.textClass}`}>
-              {activeRel.label}
-              {hasConfidenceScore ? ` · ${Math.round(activeDay.confidenceScore!)}%` : ''}
-            </span>
-          </button>
-        </div>
+        {/* 3. Unified Selected-Day Hero Card (Date + Sea Verdict + Weather + Live Buoy + Neutral Reliability) */}
+        <section aria-label="Resumen del día seleccionado" className="bg-[#0B1120] px-3 pb-2.5 pt-2">
+          <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#131C31] shadow-lg shadow-black/25">
+            {/* Subtle top sea-state accent hairline */}
+            <span className={`absolute inset-x-0 top-0 h-[2.5px] ${activeTl.bar}`} />
 
-        {/* Live Buoy Micro-Strip (Day 0 only, hidden when stale or unavailable) */}
-        {liveBuoy && (
-          <div className="flex items-center justify-between gap-2 border-b border-[#1E293B] bg-[#0D1628] px-3 py-1 text-[10.5px] text-slate-300">
-            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <Radio className="h-3 w-3 shrink-0 text-cyan-400" />
-              <span className="truncate font-semibold text-slate-200">{buoyStationLabel}</span>
-              <span className="tnum flex shrink-0 items-center gap-1.5 text-slate-300">
-                {typeof liveBuoy.waveHeight === 'number' && Number.isFinite(liveBuoy.waveHeight) && (
-                  <span>{liveBuoy.waveHeight.toFixed(1)}m</span>
+            <div className="px-3 pb-2.5 pt-3">
+              {/* Top row: Date + Sea Verdict + Neutral Ensemble Reliability trigger */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h2 className="truncate text-[14px] font-bold tracking-tight text-slate-50">
+                    {activeDay.fullLabel}
+                  </h2>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold leading-none ${activeTl.badge}`}
+                  >
+                    {activeTl.label}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setReliabilityOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-700/60 bg-[#1E293B]/80 px-2 py-1 text-slate-200 transition-colors hover:border-slate-500/80 hover:bg-[#1E293B] active:scale-[0.97]"
+                  aria-label={`Ver detalle de ${activeRel.label}`}
+                >
+                  <ReliabilitySignalBars level={activeDay.reliability} size="xs" />
+                  <span className="tnum text-[10.5px] font-semibold leading-none text-slate-200">
+                    {hasConfidenceScore
+                      ? `${Math.round(activeDay.confidenceScore!)}%`
+                      : getShortReliabilityLabel(activeDay.reliability)}
+                  </span>
+                  <Info className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Second row: Coastal Weather + Tide Coefficient */}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                {hasDayWeather ? (
+                  <div className="flex min-w-0 items-center gap-2 text-[11.5px]">
+                    <span className="inline-flex items-center gap-1.5 text-slate-200">
+                      <WeatherIcon
+                        code={activeDay.weatherCode}
+                        isNight={false}
+                        className="h-4 w-4"
+                      />
+                      {activeDay.weatherCode && (
+                        <span className="truncate font-medium text-slate-200">
+                          {getWeatherLabel(activeDay.weatherCode, false)}
+                        </span>
+                      )}
+                    </span>
+
+                    {hasDayTemp && (
+                      <span className="tnum shrink-0 font-bold text-slate-100">
+                        {hasDayTempMin && hasDayTempMax
+                          ? `${Math.round(activeDay.tempMin!)}° / ${Math.round(activeDay.tempMax!)}°C`
+                          : `${Math.round((activeDay.tempMax ?? activeDay.tempMin)!)}°C`}
+                      </span>
+                    )}
+
+                    {hasDayRain && (
+                      <span className="tnum inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-300">
+                        <CloudRain className="h-3 w-3 text-sky-400" aria-hidden="true" />
+                        {activeDay.precipitationSumMm!.toFixed(1)} mm
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-medium text-slate-400">
+                    {forecast.spot.orientation} · Oleaje {activeDay.minWave.toFixed(1)}–
+                    {activeDay.maxWave.toFixed(1)} m
+                  </span>
                 )}
-                {typeof liveBuoy.wavePeriod === 'number' && Number.isFinite(liveBuoy.wavePeriod) && (
-                  <span className="text-slate-400">{Math.round(liveBuoy.wavePeriod)}s</span>
-                )}
-                {typeof liveBuoy.waterTemp === 'number' && Number.isFinite(liveBuoy.waterTemp) && (
-                  <span className="text-cyan-300">{liveBuoy.waterTemp.toFixed(1)}°C</span>
-                )}
-              </span>
+
+                <span className="tnum shrink-0 rounded-md bg-[#0B1120]/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 ring-1 ring-slate-800/80">
+                  Coef. {activeDay.tideCoeff}
+                </span>
+              </div>
             </div>
-            {forecast.nowcastApplied === true && (
-              <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.25 text-[9.5px] font-bold leading-tight text-cyan-200">
-                Calibrado
-              </span>
+
+            {/* Integrated Live Buoy Strip (Day 0 only, hidden when stale or unavailable) */}
+            {liveBuoy && (
+              <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 bg-[#0B1120]/45 px-3 py-1.5 text-[10.5px] text-slate-300">
+                <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                  <Radio className="h-3 w-3 shrink-0 text-cyan-400" />
+                  <span className="truncate font-semibold text-slate-200">{buoyStationLabel}</span>
+                  <span className="tnum flex shrink-0 items-center gap-1.5 text-slate-300">
+                    {isFiniteNum(liveBuoy.waveHeight) && (
+                      <span>{liveBuoy.waveHeight.toFixed(1)} m</span>
+                    )}
+                    {isFiniteNum(liveBuoy.wavePeriod) && (
+                      <span className="text-slate-400">{Math.round(liveBuoy.wavePeriod)} s</span>
+                    )}
+                    {isFiniteNum(liveBuoy.waterTemp) && (
+                      <span className="font-semibold text-cyan-300">
+                        {liveBuoy.waterTemp.toFixed(1)}°C
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {forecast.nowcastApplied === true ? (
+                  <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-cyan-200">
+                    Calibrado
+                  </span>
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
+                )}
+              </div>
             )}
           </div>
-        )}
+        </section>
 
-        {/* 3. Synchronized Windguru Table + Continuous SVG Tide Curve */}
+        {/* 4. Synchronized Hourly Table + Continuous SVG Tide Curve */}
         <main className="flex-1">
           <ForecastTable
             spot={forecast.spot}
             days={forecast.days}
-            dayStatuses={dayStatuses}
             slots={forecast.slots}
             tideSamples={forecast.tideSamples}
             tideExtremes={forecast.tideExtremes}
@@ -356,15 +435,15 @@ export function App() {
             scrollTargetDay={scrollTargetDay}
             onVisibleDayChange={setActiveDayIndex}
             onSelectSlot={setSelectedSlot}
-            selectedSlotIndex={selectedSlot?.index ?? null}
+            selectedSlot={selectedSlot}
           />
         </main>
 
         {/* Minimal Coastal Footer */}
-        <footer className="border-t border-[#1E293B] bg-[#0B1120] px-3 pb-16 pt-2.5 text-[10px] text-slate-400">
+        <footer className="border-t border-slate-800/80 bg-[#0B1120] px-3 py-3 text-[10px] text-slate-400">
           <div className="flex items-center justify-between gap-2">
             <span className="tnum shrink-0 font-medium text-slate-300">{forecast.spot.coords}</span>
-            <span className="truncate rounded bg-[#131C31] px-1.5 py-0.5 font-semibold text-sky-300 ring-1 ring-[#1E293B]">
+            <span className="truncate rounded-md bg-[#131C31] px-1.5 py-0.5 font-semibold text-sky-300 ring-1 ring-slate-800/80">
               {sourceLabel}
             </span>
           </div>
@@ -373,18 +452,6 @@ export function App() {
             <span className="tnum shrink-0">Act. {forecast.generatedAt}</span>
           </div>
         </footer>
-
-        {/* Floating Action Button: "Mejor spot hoy" */}
-        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 mx-auto flex max-w-md justify-end px-4">
-          <button
-            type="button"
-            onClick={handleOpenBestSpot}
-            className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-sky-400/50 bg-[#0F1E36]/95 px-4 py-2.5 text-[12px] font-bold text-sky-100 shadow-lg shadow-black/60 backdrop-blur-md transition-all hover:border-sky-300 hover:bg-[#14294A] active:scale-[0.97]"
-          >
-            <Compass className="h-4 w-4 text-sky-400" />
-            <span>Mejor spot hoy</span>
-          </button>
-        </div>
 
         {/* Profile & Thresholds Drawer */}
         <ThresholdDrawer

@@ -191,41 +191,41 @@ export function getTrafficLightStyles(status: TrafficLight) {
   }
 }
 
-/** Subtle high-contrast nautical heatmap styles for table cells */
-export function getWaveHeatmapStyle(height: number): { bg: string; text: string } {
-  if (height < 0.8) return { bg: 'rgba(14, 116, 144, 0.14)', text: 'text-slate-200' };
-  if (height < 1.5) return { bg: 'rgba(14, 165, 233, 0.20)', text: 'text-sky-100' };
-  if (height < 2.3) return { bg: 'rgba(16, 185, 129, 0.22)', text: 'text-emerald-100' };
-  if (height < 3.2) return { bg: 'rgba(245, 158, 11, 0.26)', text: 'text-amber-100' };
-  return { bg: 'rgba(244, 63, 94, 0.32)', text: 'text-rose-100' };
+/** Clean nautical numeric & thin top-bar accent styles (neutral dark cell backgrounds) */
+export function getWaveHeatmapStyle(height: number): { bg: string; text: string; bar: string } {
+  if (height < 0.8) return { bg: 'transparent', text: 'text-slate-300', bar: 'bg-slate-600/50' };
+  if (height < 1.5) return { bg: 'transparent', text: 'text-sky-300', bar: 'bg-sky-400/80' };
+  if (height < 2.3) return { bg: 'transparent', text: 'text-emerald-300', bar: 'bg-emerald-400/80' };
+  if (height < 3.2) return { bg: 'transparent', text: 'text-amber-300', bar: 'bg-amber-400/85' };
+  return { bg: 'transparent', text: 'text-rose-400', bar: 'bg-rose-500/90' };
 }
 
-export function getPeriodHeatmapStyle(period: number): { bg: string; text: string } {
-  if (period < 9) return { bg: 'rgba(51, 65, 85, 0.18)', text: 'text-slate-300' };
-  if (period < 12) return { bg: 'rgba(14, 165, 233, 0.16)', text: 'text-sky-200' };
-  if (period < 14) return { bg: 'rgba(6, 182, 212, 0.24)', text: 'text-cyan-100' };
-  return { bg: 'rgba(99, 102, 241, 0.28)', text: 'text-indigo-100' };
+export function getPeriodHeatmapStyle(period: number): { bg: string; text: string; bar: string } {
+  if (period < 9) return { bg: 'transparent', text: 'text-slate-400', bar: 'bg-slate-700/50' };
+  if (period < 12) return { bg: 'transparent', text: 'text-sky-300', bar: 'bg-sky-400/70' };
+  if (period < 14) return { bg: 'transparent', text: 'text-cyan-300', bar: 'bg-cyan-400/80' };
+  return { bg: 'transparent', text: 'text-indigo-300', bar: 'bg-indigo-400/85' };
 }
 
-export function getPowerHeatmapStyle(power: number): { bg: string; text: string } {
-  if (power < 8) return { bg: 'rgba(30, 41, 59, 0.28)', text: 'text-slate-300' };
-  if (power < 22) return { bg: 'rgba(14, 165, 233, 0.18)', text: 'text-sky-100' };
-  if (power < 50) return { bg: 'rgba(245, 158, 11, 0.22)', text: 'text-amber-100' };
-  if (power < 95) return { bg: 'rgba(249, 115, 22, 0.28)', text: 'text-orange-100' };
-  return { bg: 'rgba(225, 29, 72, 0.34)', text: 'text-rose-100' };
+export function getPowerHeatmapStyle(power: number): { bg: string; text: string; bar: string } {
+  if (power < 8) return { bg: 'transparent', text: 'text-slate-400', bar: 'bg-slate-700/50' };
+  if (power < 22) return { bg: 'transparent', text: 'text-sky-300', bar: 'bg-sky-400/70' };
+  if (power < 50) return { bg: 'transparent', text: 'text-amber-300', bar: 'bg-amber-400/80' };
+  if (power < 95) return { bg: 'transparent', text: 'text-orange-300', bar: 'bg-orange-400/85' };
+  return { bg: 'transparent', text: 'text-rose-400', bar: 'bg-rose-500/90' };
 }
 
-export function getWindHeatmapStyle(speed: number): { bg: string; text: string } {
-  if (speed < 12) return { bg: 'rgba(16, 185, 129, 0.14)', text: 'text-emerald-200' };
-  if (speed < 22) return { bg: 'rgba(56, 189, 248, 0.18)', text: 'text-sky-100' };
-  if (speed < 32) return { bg: 'rgba(245, 158, 11, 0.24)', text: 'text-amber-100' };
-  if (speed < 44) return { bg: 'rgba(249, 115, 22, 0.30)', text: 'text-orange-100' };
-  return { bg: 'rgba(244, 63, 94, 0.36)', text: 'text-rose-100' };
+export function getWindHeatmapStyle(speed: number): { bg: string; text: string; bar: string } {
+  if (speed < 12) return { bg: 'transparent', text: 'text-emerald-300', bar: 'bg-emerald-400/75' };
+  if (speed < 22) return { bg: 'transparent', text: 'text-sky-300', bar: 'bg-sky-400/75' };
+  if (speed < 32) return { bg: 'transparent', text: 'text-amber-300', bar: 'bg-amber-400/85' };
+  if (speed < 44) return { bg: 'transparent', text: 'text-orange-300', bar: 'bg-orange-400/90' };
+  return { bg: 'transparent', text: 'text-rose-400', bar: 'bg-rose-500/95' };
 }
 
-export function getPressureHeatmapStyle(pressure: number): { bg: string; text: string } {
-  if (pressure <= 1004) return { bg: 'rgba(244, 63, 94, 0.18)', text: 'text-rose-200' };
-  if (pressure <= 1012) return { bg: 'rgba(245, 158, 11, 0.14)', text: 'text-amber-100' };
-  if (pressure >= 1022) return { bg: 'rgba(16, 185, 129, 0.14)', text: 'text-emerald-100' };
-  return { bg: 'rgba(30, 41, 59, 0.22)', text: 'text-slate-200' };
+export function getPressureHeatmapStyle(pressure: number): { bg: string; text: string; bar: string } {
+  if (pressure <= 1004) return { bg: 'transparent', text: 'text-rose-300', bar: 'bg-rose-500/70' };
+  if (pressure <= 1012) return { bg: 'transparent', text: 'text-amber-200', bar: 'bg-amber-400/65' };
+  if (pressure >= 1022) return { bg: 'transparent', text: 'text-emerald-300', bar: 'bg-emerald-400/65' };
+  return { bg: 'transparent', text: 'text-slate-200', bar: 'bg-slate-700/45' };
 }
