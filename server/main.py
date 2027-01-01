@@ -10,12 +10,13 @@ from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from server.db import get_cache_stats, init_db, is_db_ready
 from server.engine import ForecastEngine
 from server.spots import get_spot_by_id
+from server.verification import get_model_scores
 
 # Carga variables de entorno desde server/.env si existe
 _SERVER_ENV = Path(__file__).resolve().parent / ".env"
@@ -130,3 +131,10 @@ async def get_forecast(spot_id: str, response: Response) -> dict[str, Any]:
 @app.post("/api/refresh")
 async def refresh_forecasts() -> dict[str, Any]:
     return await engine.refresh_all_spots(purge_days=PURGE_RETENTION_DAYS)
+
+
+@app.get("/api/model-scores")
+async def model_scores(
+    days: int = Query(default=14, ge=7, le=90),
+) -> dict[str, Any]:
+    return get_model_scores(days=days)

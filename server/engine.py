@@ -31,6 +31,7 @@ from server.db import (
 )
 from server.models import Spot, SpotForecast
 from server.spots import SPOTS
+from server.verification import get_dynamic_weight_multipliers, run_verification_cycle
 
 logger = logging.getLogger("mareas.engine")
 
@@ -127,6 +128,53 @@ def get_connector_weight(connector_name: str, hours_from_start: float) -> float:
     """Devuelve el peso relativo base de un conector según el horizonte temporal."""
     band = get_horizon_band(hours_from_start)
     return float(ENSEMBLE_WEIGHTS_BY_HORIZON[band].get(connector_name, DEFAULT_CONNECTOR_WEIGHT))
+
+
+_CONNECTOR_METRIC_TO_MODEL_SOURCES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("copernicus_ibi", "wave_height"): ("copernicus_ibi_wav",),
+    ("copernicus_ibi", "wave_period"): ("copernicus_ibi_wav",),
+    ("puertos_estado", "wave_height"): ("puertos_simar",),
+    ("puertos_estado", "wave_period"): ("puertos_simar",),
+    ("puertos_estado", "wind_speed"): ("puertos_simar",),
+    ("ecmwf_opendata", "wave_height"): ("ecmwf_wam",),
+    ("ecmwf_opendata", "wave_period"): ("ecmwf_wam",),
+    ("ecmwf_opendata", "wind_speed"): ("ecmwf_ifs",),
+    ("noaa_gfs", "wave_height"): ("noaa_gfs_wave",),
+    ("noaa_gfs", "wave_period"): ("noaa_gfs_wave",),
+    ("noaa_gfs", "wind_speed"): ("noaa_gfs",),
+    ("meteogalicia", "wave_height"): ("meteogalicia_ww3", "meteogalicia_wrf"),
+    ("meteogalicia", "wave_period"): ("meteogalicia_ww3", "meteogalicia_wrf"),
+    ("meteogalicia", "wind_speed"): ("meteogalicia_wrf",),
+    ("dwd_icon_eu", "wind_speed"): ("dwd_icon_eu",),
+    ("meteofrance", "wind_speed"): ("meteofrance",),
+    ("aemet", "wind_speed"): ("aemet_horaria",),
+}
+
+
+def get_dynamic_connector_multiplier(
+    connector_name: str,
+    metric: str,
+    dynamic_multipliers: Optional[dict[str, dict[str, float]]] = None,
+) -> float:
+    """Resuelve el multiplicador dinámico de un conector para una métrica dada (default 1.0)."""
+    if not dynamic_multipliers:
+        return 1.0
+    candidates = _CONNECTOR_METRIC_TO_MODEL_SOURCES.get(
+        (connector_name, metric),
+        (connector_name,),
+    )
+    for model_source in candidates:
+        metric_map = dynamic_multipliers.get(model_source)
+        if isinstance(metric_map, dict) and metric in metric_map:
+            mult = metric_map[metric]
+            if isinstance(mult, (int, float)) and math.isfinite(mult) and mult > 0.0:
+                return float(mult)
+    direct_map = dynamic_multipliers.get(connector_name)
+    if isinstance(direct_map, dict) and metric in direct_map:
+        mult = direct_map[metric]
+        if isinstance(mult, (int, float)) and math.isfinite(mult) and mult > 0.0:
+            return float(mult)
+    return 1.0
 
 
 def weighted_average(values: list[float], weights: list[float]) -> Optional[float]:
@@ -688,6 +736,7 @@ class ForecastEngine:
         spot: Spot,
         results: list[tuple[BaseConnector, ConnectorPayload]],
         generated_at_ms: int,
+        dynamic_multipliers: Optional[dict[str, dict[str, float]]] = None,
     ) -> Optional[SpotForecast]:
         """Fusiona payloads de múltiples conectores con ensemble ponderado por horizonte temporal.
 
@@ -774,7 +823,13 @@ class ForecastEngine:
                         except (TypeError, ValueError):
                             continue
                         if math.isfinite(fval):
-                            blend_bucket[key].append((connector.name, fval, weight))
+                            metric_name = "wave_period" if key == "wavePeriod" else "wave_height"
+                            eff_weight = weight * get_dynamic_connector_multiplier(
+                                connector.name,
+                                metric_name,
+                                dynamic_multipliers,
+                            )
+                            blend_bucket[key].append((connector.name, fval, eff_weight))
                             contributed = True
                             slot_has_metric = True
                             target.setdefault(key, fval)
@@ -785,7 +840,12 @@ class ForecastEngine:
                             continue
                         if math.isfinite(fval):
                             if connector.name not in WIND_FALLBACK_ONLY_CONNECTORS:
-                                wind_bucket[key].append((connector.name, fval, weight))
+                                eff_weight = weight * get_dynamic_connector_multiplier(
+                                    connector.name,
+                                    "wind_speed",
+                                    dynamic_multipliers,
+                                )
+                                wind_bucket[key].append((connector.name, fval, eff_weight))
                             else:
                                 fallback_models_by_index.setdefault(slot_index, set()).add(connector.name)
                             contributed = True
@@ -1209,7 +1269,11 @@ class ForecastEngine:
         )
         return forecast
 
-    async def refresh_spot(self, spot: Spot) -> Optional[SpotForecast]:
+    async def refresh_spot(
+        self,
+        spot: Spot,
+        dynamic_multipliers: Optional[dict[str, dict[str, float]]] = None,
+    ) -> Optional[SpotForecast]:
         """Consulta todos los conectores activos para un spot y persiste el resultado."""
         if not self._connectors:
             return None
@@ -1256,7 +1320,20 @@ class ForecastEngine:
         if not valid_results:
             return None
 
-        forecast = self._merge_payloads_by_horizon(spot, valid_results, now_ms)
+        effective_multipliers = dynamic_multipliers
+        if effective_multipliers is None:
+            try:
+                effective_multipliers = get_dynamic_weight_multipliers()
+            except Exception:
+                logger.exception("Error cargando multiplicadores dinámicos; se usan pesos base")
+                effective_multipliers = {}
+
+        forecast = self._merge_payloads_by_horizon(
+            spot,
+            valid_results,
+            now_ms,
+            dynamic_multipliers=effective_multipliers,
+        )
         if forecast is None:
             return None
 
@@ -1269,9 +1346,15 @@ class ForecastEngine:
         return forecast
 
     async def refresh_all_spots(self, purge_days: int = 7) -> dict[str, Any]:
-        """Actualiza todos los spots configurados y purga registros antiguos."""
+        """Actualiza todos los spots configurados, ejecuta verificación y purga registros antiguos."""
         updated_spots: list[str] = []
         skipped_spots: list[str] = []
+
+        try:
+            dynamic_multipliers = get_dynamic_weight_multipliers()
+        except Exception:
+            logger.exception("Error cargando multiplicadores dinámicos; se usan pesos base")
+            dynamic_multipliers = {}
 
         for connector in self._connectors:
             begin_fn = getattr(connector, "begin_cycle", None)
@@ -1280,7 +1363,10 @@ class ForecastEngine:
 
         try:
             for spot in SPOTS:
-                forecast = await self.refresh_spot(spot)
+                forecast = await self.refresh_spot(
+                    spot,
+                    dynamic_multipliers=dynamic_multipliers,
+                )
                 if forecast is not None:
                     updated_spots.append(spot.id)
                 else:
@@ -1291,12 +1377,19 @@ class ForecastEngine:
                 if callable(end_fn):
                     end_fn()
 
+        verification_result: dict[str, Any] = {"inserted": 0, "evaluated": 0}
+        try:
+            verification_result = run_verification_cycle()
+        except Exception:
+            logger.exception("Error ejecutando ciclo de verificación de modelos (no bloqueante)")
+
         purge_result = purge_old_data(days=purge_days)
         return {
             "status": "ok",
             "activeConnectors": self.active_connector_names,
             "updatedSpots": updated_spots,
             "skippedSpots": skipped_spots,
+            "verification": verification_result,
             "purge": purge_result,
             "timestamp": int(time.time() * 1000),
         }

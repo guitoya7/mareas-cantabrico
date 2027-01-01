@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -61,6 +62,23 @@ def init_db(db_path: Optional[Path] = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_spot_forecasts_generated_at
                 ON spot_forecasts (generated_at);
+
+            CREATE TABLE IF NOT EXISTS model_verification (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                verified_at TEXT NOT NULL,
+                spot_id TEXT NOT NULL,
+                model_source TEXT NOT NULL,
+                horizon_hours INTEGER NOT NULL,
+                metric TEXT NOT NULL,
+                predicted_value REAL NOT NULL,
+                observed_value REAL NOT NULL,
+                error_signed REAL NOT NULL,
+                error_abs REAL NOT NULL,
+                UNIQUE (verified_at, spot_id, model_source, horizon_hours, metric)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_model_verif_source_metric_time
+                ON model_verification (model_source, metric, verified_at);
             """
         )
         conn.commit()
@@ -77,10 +95,10 @@ def is_db_ready(db_path: Optional[Path] = None) -> bool:
                 """
                 SELECT name FROM sqlite_master
                 WHERE type = 'table'
-                  AND name IN ('raw_observations', 'spot_forecasts')
+                  AND name IN ('raw_observations', 'spot_forecasts', 'model_verification')
                 """
             ).fetchall()
-            return len(rows) == 2
+            return len(rows) == 3
         finally:
             conn.close()
     except sqlite3.Error:
@@ -214,9 +232,14 @@ def get_cache_stats(db_path: Optional[Path] = None) -> dict[str, Any]:
         conn.close()
 
 
-def purge_old_data(days: int = 7, db_path: Optional[Path] = None) -> dict[str, int]:
-    """Borra registros con más de `days` días de antigüedad y ejecuta VACUUM."""
-    cutoff_ms = int((time.time() - days * 86400) * 1000)
+def purge_old_data(
+    days: int = 7,
+    db_path: Optional[Path] = None,
+    verification_retention_days: int = 365,
+) -> dict[str, int]:
+    """Borra registros efímeros (> `days` días) dejando intacta `model_verification` (retención 365 días)."""
+    now_s = time.time()
+    cutoff_ms = int((now_s - days * 86400) * 1000)
     conn = get_connection(db_path)
     try:
         obs_cursor = conn.execute(
@@ -229,6 +252,20 @@ def purge_old_data(days: int = 7, db_path: Optional[Path] = None) -> dict[str, i
         )
         deleted_obs = obs_cursor.rowcount
         deleted_forecasts = forecast_cursor.rowcount
+
+        # model_verification queda explícitamente excluida de la purga de 7 días
+        deleted_verifications = 0
+        if verification_retention_days > 0:
+            verif_cutoff_iso = datetime.fromtimestamp(
+                now_s - verification_retention_days * 86400,
+                tz=timezone.utc,
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            verif_cursor = conn.execute(
+                "DELETE FROM model_verification WHERE verified_at < ?",
+                (verif_cutoff_iso,),
+            )
+            deleted_verifications = verif_cursor.rowcount
+
         conn.commit()
 
         # VACUUM debe ejecutarse fuera de cualquier transacción activa
@@ -237,6 +274,7 @@ def purge_old_data(days: int = 7, db_path: Optional[Path] = None) -> dict[str, i
         return {
             "deletedRawObservations": deleted_obs,
             "deletedSpotForecasts": deleted_forecasts,
+            "deletedModelVerifications": deleted_verifications,
         }
     finally:
         conn.close()
