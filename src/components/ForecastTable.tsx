@@ -158,20 +158,20 @@ export function ForecastTable({
   };
 
   const stickyColClass =
-    'sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-white/10 bg-[#0B1120]/90 px-2 backdrop-blur-md';
+    'sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-white/10 bg-[#0B1120]/95 px-2 backdrop-blur-md';
 
   return (
     <section
       aria-label="Tabla horaria sincronizada de mareas, tiempo, oleaje y viento"
-      className="relative border-y border-white/10 bg-[#0B1120]/65 shadow-lg shadow-black/30 backdrop-blur-md"
+      className="relative border-y border-white/15 bg-[#0B1120]/85 shadow-lg shadow-black/35 backdrop-blur-md"
     >
       <div ref={scrollRef} onScroll={handleScroll} className="forecast-scroll overflow-x-auto">
         <div className="relative" style={{ width: STICKY_LABEL_WIDTH + totalGridWidth }}>
           {/* ROW 1: Synchronized Tide Curve SVG */}
-          <div className="flex border-b border-white/10 bg-[#070E1A]/25">
+          <div className="flex border-b border-white/10 bg-[#070E1A]/35">
             <div
               style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#0B1120]/90 px-2 py-2.5 backdrop-blur-md"
+              className="sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#0B1120]/95 px-2 py-2.5 backdrop-blur-md"
             >
               <div>
                 <div className="text-[11px] font-bold leading-tight text-sky-300">Marea</div>

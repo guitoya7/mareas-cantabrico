@@ -81,7 +81,7 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               className={`group relative flex w-[88px] shrink-0 flex-col overflow-hidden rounded-xl border px-2 pb-2 pt-2.5 text-left shadow-lg shadow-black/25 transition-colors active:scale-[0.97] ${
                 isActive
                   ? tl.activeCard
-                  : 'border-white/10 bg-[#0B1120]/65 backdrop-blur-md hover:border-white/25'
+                  : 'border-white/15 bg-[#0B1120]/55 backdrop-blur-md hover:border-white/30'
               }`}
             >
               {/* Top traffic-light indicator bar — strictly for sea state */}

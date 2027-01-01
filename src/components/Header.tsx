@@ -78,31 +78,31 @@ export function Header({
         : updatedText;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B1120]/65 shadow-lg shadow-black/25 backdrop-blur-md">
-      {/* Row 1: Spot selector + Profile button */}
-      <div className="flex items-center justify-between gap-2 px-3 pb-1.5 pt-2.5">
+    <header className="relative z-30 bg-transparent bg-gradient-to-b from-[#070E1A]/60 to-transparent">
+      {/* Row 1: Transparent glass Spot selector + Profile pill over harbor sky */}
+      <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2.5">
         <div className="relative min-w-0 flex-1" ref={menuRef}>
           <button
             type="button"
             onClick={() => onDropdownOpenChange(!dropdownOpen)}
             aria-expanded={dropdownOpen}
             aria-haspopup="listbox"
-            className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0B1120]/60 px-2.5 py-2 text-left transition-colors hover:border-sky-400/45 active:scale-[0.99]"
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#070E1A]/35 px-2.5 py-2 text-left backdrop-blur-sm transition-colors hover:border-sky-400/50 hover:bg-[#070E1A]/50 active:scale-[0.99]"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <MapPin className="h-4 w-4 shrink-0 text-sky-400" />
+              <MapPin className="h-4 w-4 shrink-0 text-sky-300 drop-shadow-xs" />
               <div className="min-w-0">
-                <div className="truncate text-[13.5px] font-bold leading-tight text-slate-50">
+                <div className="truncate text-[14px] font-bold leading-tight text-white drop-shadow-xs">
                   {selectedSpot.name}
                 </div>
-                <div className="truncate text-[10.5px] font-medium text-slate-300/80">
+                <div className="truncate text-[10.5px] font-medium text-slate-200/90 drop-shadow-xs">
                   {selectedSpot.region} · {selectedSpot.orientation}
                 </div>
               </div>
             </div>
             <ChevronDown
-              className={`h-4 w-4 shrink-0 text-slate-300 transition-transform duration-200 ${
-                dropdownOpen ? 'rotate-180 text-sky-400' : ''
+              className={`h-4 w-4 shrink-0 text-slate-200 transition-transform duration-200 ${
+                dropdownOpen ? 'rotate-180 text-sky-300' : ''
               }`}
             />
           </button>
@@ -153,39 +153,39 @@ export function Header({
         <button
           type="button"
           onClick={onOpenProfileDrawer}
-          className="flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/30 bg-[#0B1120]/60 px-2.5 py-2.5 text-slate-100 transition-colors hover:border-sky-400/60 hover:bg-[#131C31]/75 active:scale-[0.98]"
+          className="flex shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-[#070E1A]/35 px-2.5 py-2.5 text-white backdrop-blur-sm transition-colors hover:border-sky-400/60 hover:bg-[#070E1A]/55 active:scale-[0.98]"
           aria-label="Editar perfil y umbrales"
         >
-          <ProfileIcon className="h-4 w-4 text-sky-400" />
-          <span className="text-[12px] font-bold tracking-tight">
+          <ProfileIcon className="h-4 w-4 text-sky-300" />
+          <span className="text-[12px] font-bold tracking-tight drop-shadow-xs">
             {getProfileLabel(activeProfile)}
           </span>
-          <SlidersHorizontal className="h-3.5 w-3.5 text-slate-300/80" />
+          <SlidersHorizontal className="h-3.5 w-3.5 text-slate-200/85" />
         </button>
       </div>
 
-      {/* Row 2: Single discreet merged sync & refresh control */}
-      <div className="flex items-center justify-between px-3 pb-1.5">
+      {/* Row 2: Ultra-discreet merged sync & refresh control */}
+      <div className="flex items-center justify-between px-3 pb-1">
         <button
           type="button"
           onClick={onRefresh}
           disabled={isRefreshing}
           aria-label="Actualizar previsión ahora"
-          className="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-[10.5px] font-medium text-slate-300/90 transition-colors hover:bg-white/10 hover:text-white active:scale-[0.98] disabled:opacity-60"
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[#070E1A]/30 px-2 py-0.5 text-[10.5px] font-medium text-slate-200/95 backdrop-blur-xs transition-colors hover:bg-[#070E1A]/55 hover:text-white active:scale-[0.98] disabled:opacity-60"
         >
           {showOfflineBadge ? (
-            <WifiOff className="h-3 w-3 shrink-0 text-amber-400" />
+            <WifiOff className="h-3 w-3 shrink-0 text-amber-300" />
           ) : (
             <span
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                isRefreshing ? 'animate-pulse bg-sky-400' : 'bg-emerald-400/90'
+                isRefreshing ? 'animate-pulse bg-sky-400' : 'bg-emerald-400'
               }`}
             />
           )}
-          <span className="truncate tnum">{compactStatusLabel}</span>
+          <span className="truncate tnum drop-shadow-xs">{compactStatusLabel}</span>
           <RefreshCw
-            className={`h-3 w-3 shrink-0 text-slate-300/80 ${
-              isRefreshing ? 'animate-spin text-sky-400' : ''
+            className={`h-3 w-3 shrink-0 text-slate-200/85 ${
+              isRefreshing ? 'animate-spin text-sky-300' : ''
             }`}
           />
         </button>

@@ -8,6 +8,7 @@ import {
   Radio,
   SlidersHorizontal,
   Waves,
+  Wind,
 } from 'lucide-react';
 import { BestSpotModal } from './components/BestSpotModal';
 import { CoastalAlertBanner } from './components/CoastalAlertBanner';
@@ -29,9 +30,14 @@ import { fetchSpotForecast, getCachedForecast } from './services/forecastApi';
 import type { ForecastSlot, SpotForecast, SpotId, UserProfileConfig } from './types/forecast';
 import {
   DEFAULT_PROFILE_CONFIG,
+  degToSpanishCompass,
   evaluateDayStatus,
+  getPeriodHeatmapStyle,
+  getPowerHeatmapStyle,
   getReliabilityMeta,
   getTrafficLightStyles,
+  getWaveHeatmapStyle,
+  getWindHeatmapStyle,
 } from './utils/forecastRules';
 import { rankBestSpotsNext24h } from './utils/spotAdvisor';
 
@@ -298,7 +304,13 @@ export function App() {
   const handleToggleSpotsFromNav = () => {
     setDrawerOpen(false);
     setBestSpotOpen(false);
-    setSpotMenuOpen((open) => !open);
+    setSpotMenuOpen((open) => {
+      const next = !open;
+      if (next) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return next;
+    });
   };
 
   const handleOpenSettingsFromNav = () => {
@@ -313,12 +325,51 @@ export function App() {
   const activeRel = getReliabilityMeta(activeDay.reliability);
   const hasConfidenceScore = isFiniteNum(activeDay.confidenceScore);
 
+  // Representative slot for the panoramic bottom weather strip (nearest hour on Day 0, midday on future days)
+  const panoramicSlot = useMemo(() => {
+    if (!activeDay.slots.length) return null;
+    if (activeDayIndex === 0) {
+      const currentHour = new Date(nowTick).getHours();
+      let best = activeDay.slots[0];
+      let bestDist = Math.abs(best.hour - currentHour);
+      for (const s of activeDay.slots) {
+        const dist = Math.abs(s.hour - currentHour);
+        if (dist < bestDist) {
+          best = s;
+          bestDist = dist;
+        }
+      }
+      return best;
+    }
+    return activeDay.slots.find((s) => s.hour === 12) ?? activeDay.slots[0];
+  }, [activeDay.slots, activeDayIndex, nowTick]);
+
+  const panoWeatherCode = panoramicSlot?.weatherCode ?? activeDay.weatherCode ?? null;
+  const panoIsNight = activeDayIndex === 0 ? Boolean(panoramicSlot?.isNight) : false;
+  const panoTemp = isFiniteNum(panoramicSlot?.airTemp)
+    ? panoramicSlot.airTemp
+    : isFiniteNum(activeDay.tempMax)
+      ? activeDay.tempMax
+      : null;
+  const panoRainMm =
+    isFiniteNum(panoramicSlot?.precipitationMm) && panoramicSlot.precipitationMm > 0.2
+      ? panoramicSlot.precipitationMm
+      : isFiniteNum(activeDay.precipitationSumMm) && activeDay.precipitationSumMm > 0.2
+        ? activeDay.precipitationSumMm
+        : null;
+  const panoWindSpeed = panoramicSlot?.windSpeed ?? activeDay.maxWind;
+  const panoWindDir = panoramicSlot ? degToSpanishCompass(panoramicSlot.windDirection) : null;
+
   const hasDayTempMin = isFiniteNum(activeDay.tempMin);
   const hasDayTempMax = isFiniteNum(activeDay.tempMax);
   const hasDayTemp = hasDayTempMin || hasDayTempMax;
   const hasDayRain =
     isFiniteNum(activeDay.precipitationSumMm) && activeDay.precipitationSumMm > 0.2;
-  const hasDayWeather = Boolean(activeDay.weatherCode) || hasDayTemp || hasDayRain;
+
+  const waveKpiTone = getWaveHeatmapStyle(activeDay.maxWave).text;
+  const periodKpiTone = getPeriodHeatmapStyle(activeDay.avgPeriod).text;
+  const powerKpiTone = getPowerHeatmapStyle(activeDay.maxPower).text;
+  const windKpiTone = getWindHeatmapStyle(activeDay.maxWind).text;
 
   const liveBuoy =
     activeDayIndex === 0 && forecast.realtimeBuoy && !forecast.realtimeBuoy.isStale
@@ -357,7 +408,7 @@ export function App() {
 
   return (
     <div className="relative isolate min-h-screen">
-      {/* Dynamic Port Background Layer (with smooth transition + clean dark fallback) */}
+      {/* Dynamic Port Background Layer (clean top third -> deep dark ocean at table) */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#070E1A]"
@@ -385,41 +436,80 @@ export function App() {
               }`}
             />
           )}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#070E1A]/45 via-[#070E1A]/82 to-[#070E1A]" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#070E1A]/25 via-[#070E1A]/75 to-[#070E1A]" />
         </div>
       </div>
 
       <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-white/10 bg-transparent pb-24 shadow-2xl shadow-black/70">
-        {/* 1. Sticky Glass Header */}
-        <Header
-          spots={SPOTS}
-          selectedSpot={forecast.spot}
-          onSelectSpot={handleSelectSpot}
-          activeProfile={profileConfig.activeProfile}
-          onOpenProfileDrawer={() => setDrawerOpen(true)}
-          dropdownOpen={spotMenuOpen}
-          onDropdownOpenChange={setSpotMenuOpen}
-          fetchedAt={forecast.fetchedAt}
-          nowTick={nowTick}
-          dataSource={forecast.source}
-          isRefreshing={isRefreshing}
-          isOffline={isOffline}
-          onRefresh={handleManualRefresh}
-        />
+        {/* 1. Panoramic Port Showcase (min-h-[210px]: transparent Header on top + clean harbor view + compact coastal weather line) */}
+        <section
+          aria-label="Panorámica del puerto y tiempo en costa"
+          className="relative z-20 flex min-h-[210px] flex-col justify-between"
+        >
+          <Header
+            spots={SPOTS}
+            selectedSpot={forecast.spot}
+            onSelectSpot={handleSelectSpot}
+            activeProfile={profileConfig.activeProfile}
+            onOpenProfileDrawer={() => setDrawerOpen(true)}
+            dropdownOpen={spotMenuOpen}
+            onDropdownOpenChange={setSpotMenuOpen}
+            fetchedAt={forecast.fetchedAt}
+            nowTick={nowTick}
+            dataSource={forecast.source}
+            isRefreshing={isRefreshing}
+            isOffline={isOffline}
+            onRefresh={handleManualRefresh}
+          />
+
+          {/* Compact Coastal Weather Strip at bottom of the panoramic window */}
+          <div className="px-3 pb-2.5 pt-10">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-full border border-white/15 bg-[#070E1A]/50 px-3 py-1.5 text-[11.5px] text-slate-100 shadow-lg shadow-black/30 backdrop-blur-md">
+              <span className="inline-flex items-center gap-1.5">
+                <WeatherIcon
+                  code={panoWeatherCode}
+                  isNight={panoIsNight}
+                  className="h-4 w-4"
+                />
+                {panoTemp !== null ? (
+                  <span className="tnum font-bold text-white">{Math.round(panoTemp)}°C</span>
+                ) : (
+                  <span className="font-medium text-slate-200">
+                    {getWeatherLabel(panoWeatherCode, panoIsNight)}
+                  </span>
+                )}
+              </span>
+
+              {panoRainMm !== null && (
+                <>
+                  <span className="text-white/25">·</span>
+                  <span className="tnum inline-flex items-center gap-1 font-semibold text-sky-300">
+                    <CloudRain className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                    {panoRainMm.toFixed(1)} mm
+                  </span>
+                </>
+              )}
+
+              <span className="text-white/25">·</span>
+
+              <span className="tnum inline-flex items-center gap-1 font-semibold text-slate-100">
+                <Wind className="h-3.5 w-3.5 text-amber-300/90" aria-hidden="true" />
+                <span>{Math.round(panoWindSpeed)}</span>
+                <span className="text-[10px] font-medium text-slate-300">km/h</span>
+                {panoWindDir && (
+                  <span className="text-[10px] font-semibold text-slate-300">{panoWindDir}</span>
+                )}
+              </span>
+            </div>
+          </div>
+        </section>
 
         {/* Active AEMET Coastal Alerts Banner (0 px when empty) */}
         <CoastalAlertBanner alerts={forecast.coastalAlerts} />
 
-        {/* 2. 16-Day Traffic-Light Strip */}
-        <DayStrip
-          items={dayItems}
-          activeDayIndex={activeDayIndex}
-          onSelectDay={handleSelectDay}
-        />
-
-        {/* 3. Unified Selected-Day Glass Hero Card */}
-        <section aria-label="Resumen del día seleccionado" className="px-3 pb-2.5 pt-2">
-          <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#0B1120]/65 shadow-lg shadow-black/30 backdrop-blur-md">
+        {/* 2. Selected-Day Glass Hero Card (Date + Verdict + Reliability + 4 Large KPIs) */}
+        <section aria-label="Resumen del día seleccionado" className="px-3 pb-1">
+          <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#0B1120]/55 shadow-lg shadow-black/30 backdrop-blur-md">
             {/* Subtle top sea-state accent hairline */}
             <span className={`absolute inset-x-0 top-0 h-[2.5px] ${activeTl.bar}`} />
 
@@ -427,7 +517,7 @@ export function App() {
               {/* Top row: Date + Sea Verdict + Neutral Ensemble Reliability trigger */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <h2 className="truncate text-[14px] font-bold tracking-tight text-slate-50">
+                  <h2 className="truncate text-[14.5px] font-bold tracking-tight text-white">
                     {activeDay.fullLabel}
                   </h2>
                   <span
@@ -440,7 +530,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setReliabilityOpen(true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-[#070E1A]/55 px-2 py-1 text-slate-200 transition-colors hover:border-white/30 hover:bg-[#0B1120]/80 active:scale-[0.97]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-[#070E1A]/55 px-2 py-1 text-slate-100 transition-colors hover:border-white/30 hover:bg-[#0B1120]/80 active:scale-[0.97]"
                   aria-label={`Ver detalle de ${activeRel.label}`}
                 >
                   <ReliabilitySignalBars level={activeDay.reliability} size="xs" />
@@ -453,46 +543,86 @@ export function App() {
                 </button>
               </div>
 
-              {/* Second row: Coastal Weather + Tide Coefficient */}
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                {hasDayWeather ? (
-                  <div className="flex min-w-0 items-center gap-2 text-[11.5px]">
-                    <span className="inline-flex items-center gap-1.5 text-slate-100">
+              {/* 4 Large KPIs: Ola, Periodo, Potencia, Viento */}
+              <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+                <div className="rounded-xl border border-white/10 bg-[#070E1A]/45 px-1.5 py-2 text-center">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                    Ola
+                  </div>
+                  <div className={`tnum mt-0.5 text-[16px] font-extrabold leading-none ${waveKpiTone}`}>
+                    {activeDay.maxWave.toFixed(1)}
+                    <span className="ml-0.5 text-[9.5px] font-semibold text-slate-400">m</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-white/10 bg-[#070E1A]/45 px-1.5 py-2 text-center">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                    Periodo
+                  </div>
+                  <div className={`tnum mt-0.5 text-[16px] font-extrabold leading-none ${periodKpiTone}`}>
+                    {Math.round(activeDay.avgPeriod)}
+                    <span className="ml-0.5 text-[9.5px] font-semibold text-slate-400">s</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-white/10 bg-[#070E1A]/45 px-1.5 py-2 text-center">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                    Potencia
+                  </div>
+                  <div className={`tnum mt-0.5 text-[15px] font-extrabold leading-none ${powerKpiTone}`}>
+                    {Math.round(activeDay.maxPower)}
+                    <span className="ml-0.5 text-[8.5px] font-semibold text-slate-400">kW/m</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-white/10 bg-[#070E1A]/45 px-1.5 py-2 text-center">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                    Viento
+                  </div>
+                  <div className={`tnum mt-0.5 text-[15px] font-extrabold leading-none ${windKpiTone}`}>
+                    {Math.round(activeDay.maxWind)}
+                    <span className="ml-0.5 text-[8.5px] font-semibold text-slate-400">km/h</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Daily Weather Range + Tide Coefficient */}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px]">
+                {hasDayTemp || hasDayRain || activeDay.weatherCode ? (
+                  <div className="flex min-w-0 items-center gap-2 text-slate-200">
+                    <span className="inline-flex items-center gap-1">
                       <WeatherIcon
                         code={activeDay.weatherCode}
                         isNight={false}
-                        className="h-4 w-4"
+                        className="h-3.5 w-3.5"
                       />
                       {activeDay.weatherCode && (
-                        <span className="truncate font-medium text-slate-200">
+                        <span className="truncate font-medium">
                           {getWeatherLabel(activeDay.weatherCode, false)}
                         </span>
                       )}
                     </span>
-
                     {hasDayTemp && (
-                      <span className="tnum shrink-0 font-bold text-slate-50">
+                      <span className="tnum shrink-0 font-bold text-slate-100">
                         {hasDayTempMin && hasDayTempMax
                           ? `${Math.round(activeDay.tempMin!)}° / ${Math.round(activeDay.tempMax!)}°C`
                           : `${Math.round((activeDay.tempMax ?? activeDay.tempMin)!)}°C`}
                       </span>
                     )}
-
                     {hasDayRain && (
-                      <span className="tnum inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-200">
-                        <CloudRain className="h-3 w-3 text-sky-400" aria-hidden="true" />
+                      <span className="tnum shrink-0 font-semibold text-sky-300">
                         {activeDay.precipitationSumMm!.toFixed(1)} mm
                       </span>
                     )}
                   </div>
                 ) : (
-                  <span className="text-[11px] font-medium text-slate-300">
-                    {forecast.spot.orientation} · Oleaje {activeDay.minWave.toFixed(1)}–
+                  <span className="text-[10.5px] font-medium text-slate-300">
+                    {forecast.spot.orientation} · Rango {activeDay.minWave.toFixed(1)}–
                     {activeDay.maxWave.toFixed(1)} m
                   </span>
                 )}
 
-                <span className="tnum shrink-0 rounded-md border border-white/10 bg-[#070E1A]/55 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200">
+                <span className="tnum shrink-0 rounded-md border border-white/10 bg-[#070E1A]/50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200">
                   Coef. {activeDay.tideCoeff}
                 </span>
               </div>
@@ -530,7 +660,14 @@ export function App() {
           </div>
         </section>
 
-        {/* 4. Synchronized Hourly Glass Table + Continuous SVG Tide Curve */}
+        {/* 3. 16-Day Traffic-Light Strip (placed below Hero Card) */}
+        <DayStrip
+          items={dayItems}
+          activeDayIndex={activeDayIndex}
+          onSelectDay={handleSelectDay}
+        />
+
+        {/* 4. Synchronized Tide Curve + Hourly Table (higher opacity for crisp readability) */}
         <main className="flex-1">
           <ForecastTable
             spot={forecast.spot}
@@ -547,7 +684,7 @@ export function App() {
         </main>
 
         {/* Minimal Coastal Glass Footer */}
-        <footer className="border-t border-white/10 bg-[#0B1120]/55 px-3 py-3 text-[10px] text-slate-400 backdrop-blur-md">
+        <footer className="border-t border-white/10 bg-[#0B1120]/75 px-3 py-3 text-[10px] text-slate-400 backdrop-blur-md">
           <div className="flex items-center justify-between gap-2">
             <span className="tnum shrink-0 font-medium text-slate-300">{forecast.spot.coords}</span>
             <span className="truncate rounded-md border border-white/10 bg-[#070E1A]/60 px-1.5 py-0.5 font-semibold text-sky-300">
