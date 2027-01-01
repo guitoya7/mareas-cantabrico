@@ -16,6 +16,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: -12,
     tideScale: 1.0,
     seed: 11,
+    imagePosition: '50% 18%',
   },
   {
     id: 'navia-frejulfe',
@@ -32,6 +33,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: -8,
     tideScale: 1.01,
     seed: 23,
+    imagePosition: '50% 12%',
   },
   {
     id: 'tapia',
@@ -48,6 +50,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: -3,
     tideScale: 1.02,
     seed: 37,
+    imagePosition: '50% 12%',
   },
   {
     id: 'ria-eo-castropol',
@@ -64,6 +67,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 4,
     tideScale: 1.04,
     seed: 53,
+    imagePosition: '50% 10%',
   },
   {
     id: 'ribadeo-catedrais',
@@ -96,6 +100,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 5,
     tideScale: 1.01,
     seed: 79,
+    imagePosition: '50% 20%',
   },
   {
     id: 'burela',
@@ -112,6 +117,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 9,
     tideScale: 0.99,
     seed: 97,
+    imagePosition: '50% 14%',
   },
   {
     id: 'viveiro-covas',
@@ -128,6 +134,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 14,
     tideScale: 0.98,
     seed: 113,
+    imagePosition: '50% 20%',
   },
 ];
 

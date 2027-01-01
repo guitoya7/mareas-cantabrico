@@ -32,6 +32,8 @@ export interface Spot {
   seed: number;
   /** Public path to the dynamic background image for this port */
   backgroundImage: string;
+  /** Optional CSS object-position (defaults to 'center center') to fine-tune focal framing */
+  imagePosition?: string;
 }
 
 export type PressureTrend = 'up' | 'down' | 'steady';

@@ -127,18 +127,24 @@ export function App() {
 
   // Dynamic background crossfade + graceful error fallback state
   const activeBgSrc = forecast.spot.backgroundImage || `/spots/${forecast.spot.id}.jpg`;
-  const [previousBgSrc, setPreviousBgSrc] = useState<string | null>(null);
+  const activeBgPosition = forecast.spot.imagePosition ?? 'center center';
+  const [previousBg, setPreviousBg] = useState<{ src: string; position: string } | null>(null);
   const [loadedBgSrcs, setLoadedBgSrcs] = useState<Record<string, boolean>>({});
   const [failedBgSrcs, setFailedBgSrcs] = useState<Record<string, boolean>>({});
-  const lastActiveBgRef = useRef<string>(activeBgSrc);
+  const lastActiveBgRef = useRef<{ src: string; position: string }>({
+    src: activeBgSrc,
+    position: activeBgPosition,
+  });
 
   useEffect(() => {
-    if (lastActiveBgRef.current !== activeBgSrc) {
+    if (lastActiveBgRef.current.src !== activeBgSrc) {
       const prev = lastActiveBgRef.current;
-      lastActiveBgRef.current = activeBgSrc;
-      setPreviousBgSrc(failedBgSrcs[prev] ? null : prev);
+      lastActiveBgRef.current = { src: activeBgSrc, position: activeBgPosition };
+      setPreviousBg(failedBgSrcs[prev.src] ? null : prev);
+    } else {
+      lastActiveBgRef.current.position = activeBgPosition;
     }
-  }, [activeBgSrc, failedBgSrcs]);
+  }, [activeBgSrc, activeBgPosition, failedBgSrcs]);
 
   const handleBgRef = useCallback(
     (img: HTMLImageElement | null) => {
@@ -156,7 +162,7 @@ export function App() {
 
   const handleBgError = useCallback(() => {
     setFailedBgSrcs((prev) => ({ ...prev, [activeBgSrc]: true }));
-    setPreviousBgSrc(null);
+    setPreviousBg(null);
   }, [activeBgSrc]);
 
   // Persist user profile thresholds
@@ -401,18 +407,18 @@ export function App() {
   const isForecastNavActive = !spotMenuOpen && !drawerOpen && !bestSpotOpen;
   const showActiveBgImage = !failedBgSrcs[activeBgSrc];
   const showPreviousBgImage =
-    Boolean(previousBgSrc) &&
-    previousBgSrc !== activeBgSrc &&
-    !failedBgSrcs[previousBgSrc!] &&
+    Boolean(previousBg) &&
+    previousBg!.src !== activeBgSrc &&
+    !failedBgSrcs[previousBg!.src] &&
     showActiveBgImage;
 
   return (
     <div className="min-h-screen bg-[#070E1A]">
       <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-white/10 bg-[#070E1A] pb-24 shadow-2xl shadow-black/70">
-        {/* 1. Panoramic Port Banner (h-[290px] sm:h-[330px], center_38% framing, edge-only gradients) */}
+        {/* 1. Panoramic Port Banner (h-[310px] sm:h-[340px], centered focal framing, edge-only gradients) */}
         <section
           aria-label="Panorámica del puerto y tiempo en costa"
-          className="relative flex h-[290px] w-full flex-col justify-between sm:h-[330px]"
+          className="relative flex h-[310px] w-full flex-col justify-between sm:h-[340px]"
         >
           {/* Clipped background image & edge gradients at z-0 so Hero (-mt-5 z-10) paints above */}
           <div
@@ -421,9 +427,10 @@ export function App() {
           >
             {showPreviousBgImage && (
               <img
-                src={previousBgSrc!}
+                src={previousBg!.src}
                 alt=""
-                className="absolute inset-0 h-full w-full object-cover object-[center_38%]"
+                style={{ objectPosition: previousBg!.position }}
+                className="absolute inset-0 h-full w-full object-cover"
               />
             )}
             {showActiveBgImage && (
@@ -436,15 +443,16 @@ export function App() {
                 decoding="async"
                 onLoad={handleBgLoad}
                 onError={handleBgError}
-                className={`absolute inset-0 h-full w-full object-cover object-[center_38%] transition-opacity duration-500 ${
+                style={{ objectPosition: activeBgPosition }}
+                className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ${
                   loadedBgSrcs[activeBgSrc] ? 'opacity-100' : 'opacity-0'
                 }`}
               />
             )}
-            {/* Top edge gradient for Header readability without darkening center */}
-            <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-[#070E1A]/70 via-transparent to-transparent" />
-            {/* Bottom edge gradient for seamless blend into #070E1A content */}
-            <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#070E1A] via-[#070E1A]/45 to-transparent" />
+            {/* Subtle top edge shadow strictly for Header legibility (leaves middle 50-60% untouched) */}
+            <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-[#070E1A]/65 via-[#070E1A]/20 to-transparent" />
+            {/* Compact bottom edge fade into #070E1A content */}
+            <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#070E1A] via-[#070E1A]/45 to-transparent" />
           </div>
 
           <Header
