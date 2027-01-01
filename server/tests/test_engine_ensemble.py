@@ -22,6 +22,7 @@ from server.engine import (
     get_connector_weight,
     get_horizon_band,
     weighted_average,
+    weighted_spread,
 )
 from server.models import Spot
 from server.spots import get_spot_by_id
@@ -362,8 +363,10 @@ def test_single_connector_fallback_and_api_cache_headers(
         assert 0 <= data["days"][0]["confidenceScore"] <= 100
         spread0 = data["days"][0]["modelSpread"]
         assert spread0["modelsCount"] == 3
-        assert spread0["windSpreadKmh"] == 2.0
-        assert spread0["waveSpreadM"] == 0.2
+        # MG (w=1.0, 14 km/h) vs ECMWF (w=0.2, 16 km/h) -> dispersión ponderada < rango bruto (2.0)
+        assert spread0["windSpreadKmh"] == pytest.approx(1.1, abs=0.1)
+        # MG (w=1.0, 1.6 m), PE (w=1.0, 1.8 m), ECMWF (w=0.2, 1.7 m) -> dispersión ponderada 0.18 m
+        assert spread0["waveSpreadM"] == pytest.approx(0.18, abs=0.02)
         assert data["days"][0]["reliability"] == "high"
 
         # Resumen de día 0 coherente con el slot 0 ya calibrado por la boya
@@ -389,3 +392,129 @@ def test_single_connector_fallback_and_api_cache_headers(
             "modelsCount": 1,
         }
         assert single_fc.days[0].reliability != "high"
+
+
+def test_weighted_spread_and_storm_vs_calm_reliability() -> None:
+    tapia = get_spot_by_id("tapia")
+    assert tapia is not None
+
+    # Dos modelos de igual peso coinciden con |a - b|
+    assert weighted_spread([10.0, 20.0], [1.0, 1.0]) == pytest.approx(10.0)
+    # En 0-48h un modelo global con peso bajo no infla artificialmente la dispersión costera
+    coastal_weighted = weighted_spread([50.0, 51.0, 49.0, 25.0], [1.0, 1.0, 1.0, 0.15])
+    assert coastal_weighted < 5.0
+
+    # (a) Calma con modelos alineados -> fiabilidad alta
+    calm_mg = {i: _make_slot(i, wave_height=1.0, wind_speed=10.0, wind_gust=14.0) for i in range(8)}
+    calm_aemet = {i: _make_slot(i, include_wave=False, wind_speed=11.0, wind_gust=15.0) for i in range(8)}
+    calm_cop = {i: _make_slot(i, wave_height=1.05, include_wind=False, include_pressure=False) for i in range(8)}
+    calm_ecmwf = {i: _make_slot(i, wave_height=1.1, wind_speed=11.5, wind_gust=15.5) for i in range(8)}
+    calm_engine = ForecastEngine(
+        connectors=[
+            _FakeEnsembleConnector("meteogalicia", "MeteoGalicia", 10, 96, calm_mg),
+            _FakeEnsembleConnector("aemet", "AEMET", 15, 72, calm_aemet),
+            _FakeEnsembleConnector("copernicus_ibi", "Copernicus IBI", 25, 120, calm_cop),
+            _FakeEnsembleConnector("ecmwf_opendata", "ECMWF Open Data", 40, 240, calm_ecmwf),
+        ]
+    )
+    calm_fc = calm_engine._merge_payloads_by_horizon(
+        tapia,
+        [(c, {"source": c.display_name, "horizonHours": c.max_horizon_hours, "slots": c._slots}) for c in calm_engine.connectors],
+        1767171600000,
+    )
+    assert calm_fc is not None
+    assert calm_fc.days[0].reliability == "high"
+    assert calm_fc.days[0].confidenceScore is not None
+    assert calm_fc.days[0].confidenceScore >= 85
+
+    # (b) Temporal fuerte (50 km/h y 4.5 m) el Día 0 con modelos costeros alineados y globales rezagados:
+    # la fiabilidad debe ser realista (media/alta, >= 50%), sin desplomarse al 8%
+    storm_mg = {i: _make_slot(i, wave_height=4.5, wind_speed=50.0, wind_gust=68.0) for i in range(8)}
+    storm_aemet = {i: _make_slot(i, include_wave=False, wind_speed=52.0, wind_gust=70.0) for i in range(8)}
+    storm_mf = {i: _make_slot(i, wave_height=4.4, wind_speed=49.0, wind_gust=66.0) for i in range(8)}
+    storm_cop = {i: _make_slot(i, wave_height=4.6, include_wind=False, include_pressure=False) for i in range(8)}
+    storm_dwd = {i: _make_slot(i, include_wave=False, wind_speed=48.0, wind_gust=65.0) for i in range(8)}
+    storm_ecmwf = {i: _make_slot(i, wave_height=3.2, wind_speed=30.0, wind_gust=42.0) for i in range(8)}
+    storm_noaa = {i: _make_slot(i, wave_height=3.0, wind_speed=26.0, wind_gust=36.0) for i in range(8)}
+    storm_engine = ForecastEngine(
+        connectors=[
+            _FakeEnsembleConnector("meteogalicia", "MeteoGalicia", 10, 96, storm_mg),
+            _FakeEnsembleConnector("aemet", "AEMET", 15, 72, storm_aemet),
+            _FakeEnsembleConnector("meteofrance", "Météo-France", 22, 96, storm_mf),
+            _FakeEnsembleConnector("copernicus_ibi", "Copernicus IBI", 25, 120, storm_cop),
+            _FakeEnsembleConnector("dwd_icon_eu", "DWD ICON-EU", 30, 120, storm_dwd),
+            _FakeEnsembleConnector("ecmwf_opendata", "ECMWF Open Data", 40, 240, storm_ecmwf),
+            _FakeEnsembleConnector("noaa_gfs", "NOAA GFS", 50, 384, storm_noaa),
+        ]
+    )
+    storm_fc = storm_engine._merge_payloads_by_horizon(
+        tapia,
+        [(c, {"source": c.display_name, "horizonHours": c.max_horizon_hours, "slots": c._slots}) for c in storm_engine.connectors],
+        1767171600000,
+    )
+    assert storm_fc is not None
+    day0_storm = storm_fc.days[0]
+    assert day0_storm.confidenceScore is not None
+    assert day0_storm.confidenceScore >= 50
+    assert day0_storm.reliability in ("medium", "high")
+    # Dispersión ponderada dominada por costeros (muy inferior al rango bruto 52-26=26 km/h y 4.6-3.0=1.6 m)
+    assert day0_storm.modelSpread is not None
+    assert day0_storm.modelSpread["windSpreadKmh"] < 12.0
+    assert day0_storm.modelSpread["waveSpreadM"] < 0.8
+
+    # Tolerancia híbrida directa en compute_day_reliability para temporal fuerte
+    storm_score, storm_rel = compute_day_reliability(
+        day_index=0,
+        wind_spread_kmh=14.0,
+        wave_spread_m=0.95,
+        models_count=6,
+        mean_wind_kmh=50.0,
+        mean_wave_m=4.5,
+    )
+    assert storm_score >= 50
+    assert storm_rel in ("medium", "high")
+
+    # (c) Divergencia severa real entre los propios modelos costeros -> fiabilidad baja
+    div_mg = {i: _make_slot(i, wave_height=1.2, wind_speed=15.0, wind_gust=22.0) for i in range(8)}
+    div_aemet = {i: _make_slot(i, include_wave=False, wind_speed=55.0, wind_gust=72.0) for i in range(8)}
+    div_mf = {i: _make_slot(i, wave_height=4.8, wind_speed=35.0, wind_gust=48.0) for i in range(8)}
+    div_cop = {i: _make_slot(i, wave_height=2.8, include_wind=False, include_pressure=False) for i in range(8)}
+    div_engine = ForecastEngine(
+        connectors=[
+            _FakeEnsembleConnector("meteogalicia", "MeteoGalicia", 10, 96, div_mg),
+            _FakeEnsembleConnector("aemet", "AEMET", 15, 72, div_aemet),
+            _FakeEnsembleConnector("meteofrance", "Météo-France", 22, 96, div_mf),
+            _FakeEnsembleConnector("copernicus_ibi", "Copernicus IBI", 25, 120, div_cop),
+        ]
+    )
+    div_fc = div_engine._merge_payloads_by_horizon(
+        tapia,
+        [(c, {"source": c.display_name, "horizonHours": c.max_horizon_hours, "slots": c._slots}) for c in div_engine.connectors],
+        1767171600000,
+    )
+    assert div_fc is not None
+    assert div_fc.days[0].reliability == "low"
+    assert div_fc.days[0].confidenceScore is not None
+    assert div_fc.days[0].confidenceScore < 45
+
+    # Horizonte largo (120-384h, día 6): dispersión ponderada por ECMWF (0.75) + NOAA (0.25)
+    long_ecmwf = {i: _make_slot(i, wave_height=2.0, wind_speed=20.0, wind_gust=28.0) for i in range(48, 56)}
+    long_noaa = {i: _make_slot(i, wave_height=3.0, wind_speed=40.0, wind_gust=52.0) for i in range(48, 56)}
+    long_engine = ForecastEngine(
+        connectors=[
+            _FakeEnsembleConnector("ecmwf_opendata", "ECMWF Open Data", 40, 240, long_ecmwf),
+            _FakeEnsembleConnector("noaa_gfs", "NOAA GFS", 50, 384, long_noaa),
+        ]
+    )
+    long_fc = long_engine._merge_payloads_by_horizon(
+        tapia,
+        [(c, {"source": c.display_name, "horizonHours": c.max_horizon_hours, "slots": c._slots}) for c in long_engine.connectors],
+        1767171600000,
+    )
+    assert long_fc is not None
+    day6 = next(d for d in long_fc.days if d.dayIndex == 6)
+    assert day6.modelSpread is not None
+    # 2 * MAD ponderada con pesos 0.75 / 0.25 = 0.75 * |a - b|
+    assert day6.modelSpread["windSpreadKmh"] == pytest.approx(15.0, abs=0.1)
+    assert day6.modelSpread["waveSpreadM"] == pytest.approx(0.75, abs=0.02)
+

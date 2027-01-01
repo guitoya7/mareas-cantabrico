@@ -32,6 +32,10 @@ BBOX_MAX_LAT = 44.2
 BBOX_MIN_LON = -8.0
 BBOX_MAX_LON = -6.0
 
+# En malla atmosférica 0.25°, <= 43.50° N cae en tierra firme en la costa cantábrica
+ATMOS_GRID_STEP_DEG = 0.25
+ATMOS_MARINE_MIN_LAT = 43.75
+
 DEFAULT_SOURCES: tuple[str, ...] = ("ecmwf", "azure", "aws")
 DEFAULT_CHUNK_SIZE = 12
 CONSERVATIVE_GUST_FACTOR = 1.30
@@ -182,6 +186,14 @@ def slice_dataset_to_bbox(
 
     sub = ds.isel({lat_name: lat_idx, lon_name: lon_idx})
     return sub, lat_name, lon_name, lat_vals[lat_idx], lon_vals[lon_idx]
+
+
+def _resolve_atmos_marine_lat(spot_lat: float) -> float:
+    """Desplaza spots costeros hacia la celda marina 0.25° al norte (>= 43.75° N)."""
+    if spot_lat < ATMOS_MARINE_MIN_LAT:
+        north_grid_lat = math.ceil(spot_lat / ATMOS_GRID_STEP_DEG) * ATMOS_GRID_STEP_DEG
+        return max(north_grid_lat, ATMOS_MARINE_MIN_LAT)
+    return spot_lat
 
 
 def find_nearest_valid_cell(
@@ -486,7 +498,7 @@ def extract_grib_series_from_datasets(
                     per_spot[spot.id][utc_key] = entry
         return per_spot, resolved_coords
 
-    # Stream atmosférico (oper)
+    # Stream atmosférico (oper): evitar celdas terrestres costeras (<= 43.50° N) en malla 0.25°
     valid_mask = np.zeros((grid_lat.size, grid_lon.size), dtype=bool)
     for bucket in fields_by_time.values():
         u_arr = bucket.get("u10")
@@ -497,9 +509,21 @@ def extract_grib_series_from_datasets(
         elif msl_arr is not None:
             valid_mask |= np.isfinite(msl_arr)
 
+    marine_lat_mask = np.broadcast_to(
+        (grid_lat >= ATMOS_MARINE_MIN_LAT - 1e-6)[:, None],
+        valid_mask.shape,
+    )
     spot_cells = {}
     for spot in spots:
-        picked = find_nearest_valid_cell(valid_mask, grid_lat, grid_lon, spot.lat, spot.lon)
+        target_lat = _resolve_atmos_marine_lat(spot.lat)
+        picked = find_nearest_valid_cell(
+            valid_mask,
+            grid_lat,
+            grid_lon,
+            target_lat,
+            spot.lon,
+            preferred_mask=marine_lat_mask,
+        )
         if picked is None:
             continue
         bi, bj, rlat, rlon, _shifted = picked

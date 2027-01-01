@@ -47,6 +47,15 @@ NOWCAST_MAX_PERIOD_BIAS_S = 3.0
 NOWCAST_MIN_WAVE_HEIGHT_M = 0.1
 NOWCAST_MIN_WAVE_PERIOD_S = 3.0
 
+WIND_SPREAD_MIN_TOLERANCE_KMH = 10.0
+WIND_SPREAD_RELATIVE_TOLERANCE = 0.30
+WAVE_SPREAD_MIN_TOLERANCE_M = 0.5
+WAVE_SPREAD_RELATIVE_TOLERANCE = 0.25
+SPREAD_FREE_RATIO = 0.30
+WIND_SPREAD_PENALTY_SCALE = 30.0
+WAVE_SPREAD_PENALTY_SCALE = 20.0
+SPREAD_MAX_PENALTY = 55.0
+
 GLOBAL_CONNECTORS = frozenset({"ecmwf_opendata", "noaa_gfs"})
 WIND_CONSENSUS_CONNECTORS = frozenset(
     {"meteogalicia", "aemet", "dwd_icon_eu", "meteofrance", "ecmwf_opendata", "noaa_gfs"}
@@ -140,6 +149,35 @@ def weighted_average(values: list[float], weights: list[float]) -> Optional[floa
     if total_weight <= 0.0:
         return sum(v for v, _ in valid) / len(valid)
     return sum(v * w for v, w in valid) / total_weight
+
+
+def weighted_spread(values: list[float], weights: list[float]) -> float:
+    """Calcula la dispersión ponderada (2 * MAD ponderada) usando los pesos del ensemble.
+
+    Con dos modelos de igual peso coincide con ``|a - b|``, mientras que en 0–48 h los
+    modelos costeros/europeos de mayor peso dominan la dispersión frente a globales.
+    """
+    if len(values) != len(weights):
+        raise ValueError("values and weights must have the same length")
+    valid: list[tuple[float, float]] = [
+        (v, w)
+        for v, w in zip(values, weights)
+        if math.isfinite(v) and math.isfinite(w) and w > 0.0
+    ]
+    if len(valid) < 2:
+        finite_vals = [v for v in values if math.isfinite(v)]
+        if len(finite_vals) < 2:
+            return 0.0
+        valid = [(v, 1.0) for v in finite_vals]
+
+    total_weight = sum(w for _, w in valid)
+    if total_weight <= 0.0:
+        mean_val = sum(v for v, _ in valid) / len(valid)
+        return 2.0 * (sum(abs(v - mean_val) for v, _ in valid) / len(valid))
+
+    mean_val = sum(v * w for v, w in valid) / total_weight
+    mad = sum(w * abs(v - mean_val) for v, w in valid) / total_weight
+    return 2.0 * mad
 
 
 def calculate_wave_power(wave_height_m: float, wave_period_s: float) -> int:
@@ -294,8 +332,15 @@ def compute_day_reliability(
     models_count: int,
     wind_models_count: Optional[int] = None,
     wave_models_count: Optional[int] = None,
+    mean_wind_kmh: Optional[float] = None,
+    mean_wave_m: Optional[float] = None,
 ) -> tuple[int, str]:
-    """Calcula confidenceScore (0-100) y reliability combinando horizonte, modelos y dispersión."""
+    """Calcula confidenceScore (0-100) y reliability combinando horizonte, modelos y dispersión.
+
+    La dispersión se normaliza frente a una tolerancia híbrida (mínimo base en calma +
+    porcentaje del valor medio en temporal) para evitar desplomes artificiales durante
+    temporales fuertes con modelos costeros alineados.
+    """
     if day_index <= 1:
         base_score = 95.0
     elif day_index == 2:
@@ -312,8 +357,15 @@ def compute_day_reliability(
     if models_count <= 0:
         return (10, "low")
 
-    wind_penalty = min(55.0, max(0.0, (max(0.0, wind_spread_kmh) - 3.0) * 3.0))
-    wave_penalty = min(55.0, max(0.0, (max(0.0, wave_spread_m) - 0.15) * 40.0))
+    eff_mean_wind = max(0.0, float(mean_wind_kmh)) if mean_wind_kmh is not None and math.isfinite(mean_wind_kmh) else 0.0
+    eff_mean_wave = max(0.0, float(mean_wave_m)) if mean_wave_m is not None and math.isfinite(mean_wave_m) else 0.0
+    wind_tol = max(WIND_SPREAD_MIN_TOLERANCE_KMH, WIND_SPREAD_RELATIVE_TOLERANCE * eff_mean_wind)
+    wave_tol = max(WAVE_SPREAD_MIN_TOLERANCE_M, WAVE_SPREAD_RELATIVE_TOLERANCE * eff_mean_wave)
+
+    wind_norm = max(0.0, (max(0.0, wind_spread_kmh) / wind_tol) - SPREAD_FREE_RATIO)
+    wave_norm = max(0.0, (max(0.0, wave_spread_m) / wave_tol) - SPREAD_FREE_RATIO)
+    wind_penalty = min(SPREAD_MAX_PENALTY, wind_norm * WIND_SPREAD_PENALTY_SCALE)
+    wave_penalty = min(SPREAD_MAX_PENALTY, wave_norm * WAVE_SPREAD_PENALTY_SCALE)
 
     eff_wind_models = models_count if wind_models_count is None else wind_models_count
     eff_wave_models = models_count if wave_models_count is None else wave_models_count
@@ -377,6 +429,8 @@ def _build_day_summaries(
             sum(float(s["wavePeriod"]) for s in day_slots) / len(day_slots),
             1,
         )
+        avg_wind = sum(float(s["windSpeed"]) for s in day_slots) / len(day_slots)
+        avg_wave = sum(float(s["waveHeight"]) for s in day_slots) / len(day_slots)
 
         # Calcular coeficiente diario sobre altura astronómica pura (sin marea meteorológica)
         day_tides = [
@@ -407,6 +461,16 @@ def _build_day_summaries(
         models_count = int(spread_info.get("modelsCount", 1)) if spread_info else 1
         wind_models_count = spread_info.get("windModelsCount") if spread_info else None
         wave_models_count = spread_info.get("waveModelsCount") if spread_info else None
+        mean_wind_kmh = (
+            float(spread_info["meanWindKmh"])
+            if spread_info and spread_info.get("meanWindKmh") is not None
+            else avg_wind
+        )
+        mean_wave_m = (
+            float(spread_info["meanWaveM"])
+            if spread_info and spread_info.get("meanWaveM") is not None
+            else avg_wave
+        )
 
         confidence_score, reliability = compute_day_reliability(
             day_index=day_index,
@@ -415,6 +479,8 @@ def _build_day_summaries(
             models_count=models_count,
             wind_models_count=wind_models_count,
             wave_models_count=wave_models_count,
+            mean_wind_kmh=mean_wind_kmh,
+            mean_wave_m=mean_wave_m,
         )
 
         days.append(
@@ -862,6 +928,8 @@ class ForecastEngine:
             day_wave_models: dict[int, set[str]] = {}
             day_wind_spreads: dict[int, list[float]] = {}
             day_wave_spreads: dict[int, list[float]] = {}
+            day_wind_means: dict[int, list[float]] = {}
+            day_wave_means: dict[int, list[float]] = {}
 
             for slot in ordered_slots:
                 s_idx = int(slot["index"])
@@ -889,18 +957,30 @@ class ForecastEngine:
 
                 if len(v_entries) >= 2:
                     v_vals = [val for _, val, _ in v_entries]
-                    day_wind_spreads.setdefault(d_idx, []).append(max(v_vals) - min(v_vals))
+                    v_wts = [w for _, _, w in v_entries]
+                    day_wind_spreads.setdefault(d_idx, []).append(weighted_spread(v_vals, v_wts))
+                    v_mean = weighted_average(v_vals, v_wts)
+                    if v_mean is not None:
+                        day_wind_means.setdefault(d_idx, []).append(v_mean)
                 if len(w_entries) >= 2:
                     w_vals = [val for _, val, _ in w_entries]
-                    day_wave_spreads.setdefault(d_idx, []).append(max(w_vals) - min(w_vals))
+                    w_wts = [w for _, _, w in w_entries]
+                    day_wave_spreads.setdefault(d_idx, []).append(weighted_spread(w_vals, w_wts))
+                    w_mean = weighted_average(w_vals, w_wts)
+                    if w_mean is not None:
+                        day_wave_means.setdefault(d_idx, []).append(w_mean)
 
             day_spread_by_day: dict[int, dict[str, Any]] = {}
             for d_idx in sorted({int(s["dayIndex"]) for s in ordered_slots}):
                 ws_list = day_wind_spreads.get(d_idx) or []
                 wv_list = day_wave_spreads.get(d_idx) or []
+                wm_list = day_wind_means.get(d_idx) or []
+                wvm_list = day_wave_means.get(d_idx) or []
                 day_spread_by_day[d_idx] = {
                     "windSpreadKmh": round(sum(ws_list) / len(ws_list), 1) if ws_list else 0.0,
                     "waveSpreadM": round(sum(wv_list) / len(wv_list), 2) if wv_list else 0.0,
+                    "meanWindKmh": round(sum(wm_list) / len(wm_list), 1) if wm_list else None,
+                    "meanWaveM": round(sum(wvm_list) / len(wvm_list), 2) if wvm_list else None,
                     "modelsCount": len(day_all_models.get(d_idx) or set()),
                     "windModelsCount": len(day_wind_models.get(d_idx) or set()),
                     "waveModelsCount": len(day_wave_models.get(d_idx) or set()),

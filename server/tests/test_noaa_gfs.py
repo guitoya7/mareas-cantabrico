@@ -148,6 +148,25 @@ def test_nomads_extract_and_cleanup_on_error(monkeypatch: pytest.MonkeyPatch, tm
     assert list(audit_dir.iterdir()) == []
 
 
+def test_noaa_atmos_marine_cell_avoids_land_for_tapia_and_luarca() -> None:
+    ds_list = _fake_gfs_atmos_datasets(0)
+    ds_uv = ds_list[0]
+    lats = ds_uv["latitude"].values
+    # Mar abierto (>= 43.75° N): u=10 m/s, v=0 (36 km/h); tierra (<= 43.50° N): u=2 m/s, v=0 (7.2 km/h)
+    ds_uv["u10"].values[:, :] = 10.0
+    ds_uv["v10"].values[:, :] = 0.0
+    ds_uv["u10"].values[lats <= 43.50, :] = 2.0
+
+    vals, coords = extract_nomads_points_from_datasets(ds_list, SPOTS, kind="atmos")
+    for spot_id in ("tapia", "luarca"):
+        assert coords[spot_id][0] >= 43.75
+        assert vals[spot_id]["windSpeed"] == pytest.approx(36.0, abs=0.1)
+
+    for spot in SPOTS:
+        assert coords[spot.id][0] >= 43.75
+        assert vals[spot.id]["windSpeed"] == pytest.approx(36.0, abs=0.1)
+
+
 def test_nomads_rollback_6h_grid_fallback_and_full_384h(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

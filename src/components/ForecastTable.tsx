@@ -349,7 +349,7 @@ export function ForecastTable({
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
-                      {slot.wavePeriod}
+                      {Math.round(slot.wavePeriod)}
                       <span className="text-[9px] font-medium opacity-70">s</span>
                     </span>
                   </div>
@@ -383,7 +383,7 @@ export function ForecastTable({
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
-                      {slot.wavePower}
+                      {Math.round(slot.wavePower)}
                     </span>
                   </div>
                 );
@@ -416,10 +416,10 @@ export function ForecastTable({
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12.5px] font-extrabold leading-none ${hm.text}`}>
-                      {slot.windSpeed}
+                      {Math.round(slot.windSpeed)}
                     </span>
                     <span className="tnum text-[10px] font-semibold leading-none text-slate-300/80">
-                      {slot.windGust}
+                      {Math.round(slot.windGust)}
                     </span>
                     <div className="mt-0.5 flex items-center gap-0.5">
                       <DirectionArrow
@@ -462,7 +462,7 @@ export function ForecastTable({
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[11px] font-bold leading-none ${hm.text}`}>
-                      {slot.pressure}
+                      {Math.round(slot.pressure)}
                     </span>
                     <span className="text-[11px] leading-none">
                       <PressureTrendGlyph trend={slot.pressureTrend} />

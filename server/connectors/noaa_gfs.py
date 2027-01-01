@@ -36,6 +36,10 @@ NOMADS_RIGHT_LON = -5.8
 NOMADS_TOP_LAT = 44.3
 NOMADS_BOTTOM_LAT = 43.1
 
+# En malla atmosférica 0.25°, <= 43.50° N cae en tierra firme en la costa cantábrica
+ATMOS_GRID_STEP_DEG = 0.25
+ATMOS_MARINE_MIN_LAT = 43.75
+
 # Validación defensiva de tamaño para un recorte de 2.4° x 1.2° (habitualmente ~0.6-2 KB)
 MAX_SUBREGION_BYTES = 250_000
 VALID_POINT_BBOX = (42.5, 45.0, -9.0, -5.0)  # min_lat, max_lat, min_lon, max_lon
@@ -229,6 +233,14 @@ def _build_candidate_runs(now_utc: datetime, max_lookback_hours: int = 48) -> li
     return [base - timedelta(hours=h) for h in range(0, max_lookback_hours + 1, 6)]
 
 
+def _resolve_atmos_marine_lat(spot_lat: float) -> float:
+    """Desplaza spots costeros hacia la celda marina 0.25° al norte (>= 43.75° N)."""
+    if spot_lat < ATMOS_MARINE_MIN_LAT:
+        north_grid_lat = math.ceil(spot_lat / ATMOS_GRID_STEP_DEG) * ATMOS_GRID_STEP_DEG
+        return max(north_grid_lat, ATMOS_MARINE_MIN_LAT)
+    return spot_lat
+
+
 def find_nearest_valid_cell(
     valid_mask: np.ndarray,
     grid_lat: np.ndarray,
@@ -394,7 +406,7 @@ def extract_nomads_points_from_datasets(
                 coords_by_spot[spot.id] = (rlat, rlon)
         return values_by_spot, coords_by_spot
 
-    # Atmosférico (GFS 0.25°)
+    # Atmosférico (GFS 0.25°): evitar celdas terrestres costeras (<= 43.50° N)
     u_arr = fields.get("u10")
     v_arr = fields.get("v10")
     gust_arr = fields.get("gust")
@@ -406,8 +418,20 @@ def extract_nomads_points_from_datasets(
     elif prmsl_arr is not None:
         valid_mask |= np.isfinite(prmsl_arr)
 
+    marine_lat_mask = np.broadcast_to(
+        (grid_lat >= ATMOS_MARINE_MIN_LAT - 1e-6)[:, None],
+        valid_mask.shape,
+    )
     for spot in spots:
-        picked = find_nearest_valid_cell(valid_mask, grid_lat, grid_lon, spot.lat, spot.lon)
+        target_lat = _resolve_atmos_marine_lat(spot.lat)
+        picked = find_nearest_valid_cell(
+            valid_mask,
+            grid_lat,
+            grid_lon,
+            target_lat,
+            spot.lon,
+            preferred_mask=marine_lat_mask,
+        )
         if picked is None:
             continue
         bi, bj, rlat, rlon, _shifted = picked

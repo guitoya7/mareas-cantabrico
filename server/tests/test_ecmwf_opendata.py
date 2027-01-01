@@ -248,6 +248,25 @@ def test_marine_cell_fallback_prioritizes_north_northwest() -> None:
         assert coords[spot.id][0] >= 43.75
 
 
+def test_atmos_marine_cell_avoids_land_for_tapia_and_luarca() -> None:
+    dt = datetime(2026, 12, 31, 6, 0, tzinfo=timezone.utc)
+    ds_list = _make_atmos_dataset([dt], u_val=10.0, v_val=0.0, msl_val=101200.0, gust_val=14.0)
+    # Simular viento frenado por fricción terrestre en <= 43.50° N (3 m/s) frente a mar abierto (10 m/s en >= 43.75° N)
+    ds_uv = ds_list[0]
+    lats = ds_uv["latitude"].values
+    land_mask = lats <= 43.50
+    ds_uv["u10"].values[:, land_mask, :] = 3.0
+
+    per_spot, coords = extract_grib_series_from_datasets(ds_list, SPOTS, stream="oper")
+    for spot_id in ("tapia", "luarca"):
+        assert coords[spot_id][0] >= 43.75
+        assert per_spot[spot_id]["2026-12-31T06:00Z"]["windSpeed"] == pytest.approx(36.0, abs=0.1)
+
+    for spot in SPOTS:
+        assert coords[spot.id][0] >= 43.75
+        assert per_spot[spot.id]["2026-12-31T06:00Z"]["windSpeed"] == pytest.approx(36.0, abs=0.1)
+
+
 def test_interpolate_6h_to_3h_scalars_and_circular_angles() -> None:
     raw = {
         "2026-12-31T12:00Z": {

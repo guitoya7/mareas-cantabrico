@@ -112,7 +112,7 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               <div className="mt-1 flex items-baseline justify-between">
                 <span className="text-[9px] font-semibold uppercase text-slate-400">Vie</span>
                 <span className="tnum text-[11px] font-bold leading-none text-slate-200">
-                  {day.maxWind}
+                  {Math.round(day.maxWind)}
                   <span className="ml-0.5 text-[9px] font-medium text-slate-400">k</span>
                 </span>
               </div>
