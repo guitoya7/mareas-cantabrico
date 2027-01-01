@@ -30,6 +30,8 @@ export interface Spot {
   tideScale: number;
   /** Deterministic seed offset per spot */
   seed: number;
+  /** Public path to the dynamic background image for this port */
+  backgroundImage: string;
 }
 
 export type PressureTrend = 'up' | 'down' | 'steady';

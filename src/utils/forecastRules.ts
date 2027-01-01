@@ -169,7 +169,8 @@ export function getTrafficLightStyles(status: TrafficLight) {
         bar: 'bg-emerald-400',
         dot: 'bg-emerald-400',
         badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
-        activeCard: 'border-emerald-400/80 bg-[#152436] shadow-[0_0_0_1px_rgba(52,211,153,0.35)]',
+        activeCard:
+          'border-emerald-400/80 bg-[#0F242E]/80 backdrop-blur-md shadow-[0_0_0_1px_rgba(52,211,153,0.35)]',
         label: 'Buena',
       };
     case 'amber':
@@ -177,7 +178,8 @@ export function getTrafficLightStyles(status: TrafficLight) {
         bar: 'bg-amber-400',
         dot: 'bg-amber-400',
         badge: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
-        activeCard: 'border-amber-400/80 bg-[#221F2D] shadow-[0_0_0_1px_rgba(251,191,36,0.35)]',
+        activeCard:
+          'border-amber-400/80 bg-[#221D2B]/80 backdrop-blur-md shadow-[0_0_0_1px_rgba(251,191,36,0.35)]',
         label: 'Justa',
       };
     case 'red':
@@ -185,7 +187,8 @@ export function getTrafficLightStyles(status: TrafficLight) {
         bar: 'bg-rose-500',
         dot: 'bg-rose-500',
         badge: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
-        activeCard: 'border-rose-500/80 bg-[#261829] shadow-[0_0_0_1px_rgba(244,63,94,0.35)]',
+        activeCard:
+          'border-rose-500/80 bg-[#261626]/80 backdrop-blur-md shadow-[0_0_0_1px_rgba(244,63,94,0.35)]',
         label: 'Impracticable',
       };
   }

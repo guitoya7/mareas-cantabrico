@@ -1,6 +1,6 @@
 import type { Spot, SpotId } from '../types/forecast';
 
-export const SPOTS: Spot[] = [
+const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
   {
     id: 'luarca',
     name: 'Luarca',
@@ -130,6 +130,11 @@ export const SPOTS: Spot[] = [
     seed: 113,
   },
 ];
+
+export const SPOTS: Spot[] = RAW_SPOTS.map((spot) => ({
+  ...spot,
+  backgroundImage: `/spots/${spot.id}.jpg`,
+}));
 
 export function getSpotById(id: SpotId): Spot {
   return SPOTS.find((s) => s.id === id) ?? SPOTS[0];

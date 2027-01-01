@@ -88,7 +88,7 @@ function PressureTrendGlyph({ trend }: { trend: PressureTrend }) {
     );
   }
   return (
-    <span className="font-semibold text-slate-500" title="Presión estable">
+    <span className="font-semibold text-slate-400" title="Presión estable">
       →
     </span>
   );
@@ -144,10 +144,8 @@ export function ForecastTable({
   const getSlotInteractiveClass = (slotIndex: number) => {
     const isSelected = selectedSlotIndex === slotIndex;
     return [
-      isInteractive
-        ? 'cursor-pointer transition-colors hover:bg-[#1B2742]/75 active:bg-[#1E293B]'
-        : '',
-      isSelected ? 'bg-sky-500/[0.10] ring-1 ring-inset ring-sky-400/45' : '',
+      isInteractive ? 'cursor-pointer transition-colors hover:bg-white/[0.06] active:bg-white/10' : '',
+      isSelected ? 'bg-sky-500/[0.14] ring-1 ring-inset ring-sky-400/50' : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -155,22 +153,25 @@ export function ForecastTable({
 
   const getCellBg = (slot: ForecastSlot, altRow: boolean) => {
     if (selectedSlotIndex === slot.index) return '';
-    if (slot.isNight) return altRow ? 'bg-[#0D1425]' : 'bg-[#0B1120]';
-    return altRow ? 'bg-[#131C31]/75' : 'bg-[#0F172A]';
+    if (slot.isNight) return altRow ? 'bg-[#070E1A]/55' : 'bg-[#070E1A]/45';
+    return altRow ? 'bg-[#131C31]/40' : 'bg-[#0B1120]/25';
   };
+
+  const stickyColClass =
+    'sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-white/10 bg-[#0B1120]/90 px-2 backdrop-blur-md';
 
   return (
     <section
       aria-label="Tabla horaria sincronizada de mareas, tiempo, oleaje y viento"
-      className="relative border-t border-slate-800/75 bg-[#0B1120]"
+      className="relative border-y border-white/10 bg-[#0B1120]/65 shadow-lg shadow-black/30 backdrop-blur-md"
     >
       <div ref={scrollRef} onScroll={handleScroll} className="forecast-scroll overflow-x-auto">
         <div className="relative" style={{ width: STICKY_LABEL_WIDTH + totalGridWidth }}>
           {/* ROW 1: Synchronized Tide Curve SVG */}
-          <div className="flex border-b border-slate-800/80 bg-[#0B1120]">
+          <div className="flex border-b border-white/10 bg-[#070E1A]/25">
             <div
               style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-slate-800/80 bg-[#0F172A]/95 px-2 py-2.5 backdrop-blur-sm"
+              className="sticky left-0 z-20 flex shrink-0 flex-col justify-between border-r border-white/10 bg-[#0B1120]/90 px-2 py-2.5 backdrop-blur-md"
             >
               <div>
                 <div className="text-[11px] font-bold leading-tight text-sky-300">Marea</div>
@@ -201,15 +202,12 @@ export function ForecastTable({
           </div>
 
           {/* ROW 2: Hour + Coastal Sky Icon + Air Temp + Rain */}
-          <div className="flex border-b border-slate-800/80">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+          <div className="flex border-b border-white/10">
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Hora</span>
               <span className="text-[9px] text-slate-400">cielo · °C</span>
               {isInteractive && (
-                <span className="mt-0.5 text-[8px] font-medium text-sky-400/80">Toca col.</span>
+                <span className="mt-0.5 text-[8px] font-medium text-sky-400/85">Toca col.</span>
               )}
             </div>
             <div className="flex">
@@ -229,10 +227,10 @@ export function ForecastTable({
                     style={{ width: FORECAST_COL_WIDTH }}
                     className={`relative flex shrink-0 flex-col items-center justify-center gap-0.5 pb-1.5 pt-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sky-400 ${
                       slot.isNight
-                        ? 'bg-[#0B1120] text-slate-400'
-                        : 'bg-[#131C31] text-slate-100'
+                        ? 'bg-[#070E1A]/55 text-slate-400'
+                        : 'bg-[#131C31]/45 text-slate-100'
                     } ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/60'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     {/* Thin 2.5px top sea-state semaphore bar */}
@@ -253,14 +251,14 @@ export function ForecastTable({
                         className="h-3.5 w-3.5"
                       />
                       {hasTemp && (
-                        <span className="tnum text-[10px] font-semibold leading-none text-slate-200">
+                        <span className="tnum text-[10px] font-semibold leading-none text-slate-100">
                           {Math.round(slot.airTemp!)}°
                         </span>
                       )}
                     </div>
 
                     {hasRain && (
-                      <span className="tnum text-[8.5px] font-semibold leading-none text-sky-400">
+                      <span className="tnum text-[8.5px] font-semibold leading-none text-sky-300">
                         {slot.precipitationMm!.toFixed(1)}mm
                       </span>
                     )}
@@ -271,11 +269,8 @@ export function ForecastTable({
           </div>
 
           {/* ROW 3: Wave Height (m) + Direction SVG Arrow */}
-          <div className="flex border-b border-slate-800/75">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+          <div className="flex border-b border-white/[0.08]">
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Ola</span>
               <span className="text-[9px] text-slate-400">m · dir</span>
             </div>
@@ -292,7 +287,7 @@ export function ForecastTable({
                       slot,
                       false
                     )} ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/55'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`absolute inset-x-1.5 top-0 h-[2px] rounded-b-full ${hm.bar}`} />
@@ -301,7 +296,7 @@ export function ForecastTable({
                     </span>
                     <div className="flex items-center gap-0.5">
                       <DirectionArrow deg={slot.waveDirection} colorClass="text-sky-300/90" size={11} />
-                      <span className="text-[8.5px] font-semibold text-slate-400">
+                      <span className="text-[8.5px] font-semibold text-slate-300/80">
                         {degToCompass(slot.waveDirection)}
                       </span>
                     </div>
@@ -312,11 +307,8 @@ export function ForecastTable({
           </div>
 
           {/* ROW 4: Period (s) */}
-          <div className="flex border-b border-slate-800/75">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+          <div className="flex border-b border-white/[0.08]">
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Periodo</span>
               <span className="text-[9px] text-slate-400">seg</span>
             </div>
@@ -333,12 +325,12 @@ export function ForecastTable({
                       slot,
                       true
                     )} ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/55'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
                       {Math.round(slot.wavePeriod)}
-                      <span className="text-[9px] font-medium text-slate-500">s</span>
+                      <span className="text-[9px] font-medium text-slate-400">s</span>
                     </span>
                   </div>
                 );
@@ -347,11 +339,8 @@ export function ForecastTable({
           </div>
 
           {/* ROW 5: Wave Power (kW/m) */}
-          <div className="flex border-b border-slate-800/75">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+          <div className="flex border-b border-white/[0.08]">
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Potencia</span>
               <span className="text-[9px] text-slate-400">kW/m</span>
             </div>
@@ -368,7 +357,7 @@ export function ForecastTable({
                       slot,
                       false
                     )} ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/55'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[12px] font-bold ${hm.text}`}>
@@ -381,11 +370,8 @@ export function ForecastTable({
           </div>
 
           {/* ROW 6: Wind / Gusts (km/h) + Direction SVG Arrow */}
-          <div className="flex border-b border-slate-800/75">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+          <div className="flex border-b border-white/[0.08]">
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Viento</span>
               <span className="text-[9px] text-slate-400">rach. km/h</span>
             </div>
@@ -402,14 +388,14 @@ export function ForecastTable({
                       slot,
                       true
                     )} ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/55'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`absolute inset-x-1.5 top-0 h-[2px] rounded-b-full ${hm.bar}`} />
                     <span className={`tnum text-[12.5px] font-extrabold leading-none ${hm.text}`}>
                       {Math.round(slot.windSpeed)}
                     </span>
-                    <span className="tnum text-[10px] font-semibold leading-none text-slate-400">
+                    <span className="tnum text-[10px] font-semibold leading-none text-slate-300/80">
                       {Math.round(slot.windGust)}
                     </span>
                     <div className="mt-0.5 flex items-center gap-0.5">
@@ -418,7 +404,7 @@ export function ForecastTable({
                         colorClass="text-amber-300/90"
                         size={11}
                       />
-                      <span className="text-[8px] font-semibold text-slate-400">
+                      <span className="text-[8px] font-semibold text-slate-300/80">
                         {degToCompass(slot.windDirection)}
                       </span>
                     </div>
@@ -430,10 +416,7 @@ export function ForecastTable({
 
           {/* ROW 7: Atmospheric Pressure (hPa) + Trend Arrow */}
           <div className="flex">
-            <div
-              style={{ width: STICKY_LABEL_WIDTH }}
-              className="sticky left-0 z-20 flex shrink-0 flex-col justify-center border-r border-slate-800/80 bg-[#0F172A] px-2 py-2"
-            >
+            <div style={{ width: STICKY_LABEL_WIDTH }} className={`${stickyColClass} py-2`}>
               <span className="text-[11px] font-bold leading-tight text-slate-100">Presión</span>
               <span className="text-[9px] text-slate-400">hPa</span>
             </div>
@@ -450,7 +433,7 @@ export function ForecastTable({
                       slot,
                       false
                     )} ${
-                      isDayStart ? 'border-l border-slate-700/85' : 'border-l border-slate-800/55'
+                      isDayStart ? 'border-l border-white/20' : 'border-l border-white/[0.06]'
                     } ${getSlotInteractiveClass(slot.index)}`}
                   >
                     <span className={`tnum text-[11px] font-bold leading-none ${hm.text}`}>

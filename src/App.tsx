@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronRight, CloudRain, Info, Radio } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronRight,
+  CloudRain,
+  Compass,
+  Info,
+  MapPin,
+  Radio,
+  SlidersHorizontal,
+  Waves,
+} from 'lucide-react';
 import { BestSpotModal } from './components/BestSpotModal';
 import { CoastalAlertBanner } from './components/CoastalAlertBanner';
 import { DayStrip } from './components/DayStrip';
@@ -104,10 +113,45 @@ export function App() {
   const [scrollTargetDay, setScrollTargetDay] = useState<{ dayIndex: number; seq: number } | null>(
     null
   );
+  const [spotMenuOpen, setSpotMenuOpen] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [bestSpotOpen, setBestSpotOpen] = useState<boolean>(false);
   const [reliabilityOpen, setReliabilityOpen] = useState<boolean>(false);
   const [selectedSlot, setSelectedSlot] = useState<ForecastSlot | null>(null);
+
+  // Dynamic background crossfade + graceful error fallback state
+  const activeBgSrc = forecast.spot.backgroundImage || `/spots/${forecast.spot.id}.jpg`;
+  const [previousBgSrc, setPreviousBgSrc] = useState<string | null>(null);
+  const [loadedBgSrcs, setLoadedBgSrcs] = useState<Record<string, boolean>>({});
+  const [failedBgSrcs, setFailedBgSrcs] = useState<Record<string, boolean>>({});
+  const lastActiveBgRef = useRef<string>(activeBgSrc);
+
+  useEffect(() => {
+    if (lastActiveBgRef.current !== activeBgSrc) {
+      const prev = lastActiveBgRef.current;
+      lastActiveBgRef.current = activeBgSrc;
+      setPreviousBgSrc(failedBgSrcs[prev] ? null : prev);
+    }
+  }, [activeBgSrc, failedBgSrcs]);
+
+  const handleBgRef = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (!img) return;
+      if (img.complete && img.naturalWidth > 0 && !loadedBgSrcs[activeBgSrc]) {
+        setLoadedBgSrcs((prev) => ({ ...prev, [activeBgSrc]: true }));
+      }
+    },
+    [activeBgSrc, loadedBgSrcs]
+  );
+
+  const handleBgLoad = useCallback(() => {
+    setLoadedBgSrcs((prev) => (prev[activeBgSrc] ? prev : { ...prev, [activeBgSrc]: true }));
+  }, [activeBgSrc]);
+
+  const handleBgError = useCallback(() => {
+    setFailedBgSrcs((prev) => ({ ...prev, [activeBgSrc]: true }));
+    setPreviousBgSrc(null);
+  }, [activeBgSrc]);
 
   // Persist user profile thresholds
   useEffect(() => {
@@ -155,6 +199,8 @@ export function App() {
         fetchedAt: cached.fetchedAt,
         source: 'cache',
       });
+    } else {
+      setForecast(getMockForecast(selectedSpotId));
     }
 
     setIsRefreshing(true);
@@ -190,6 +236,7 @@ export function App() {
 
   // Open "¿Dónde voy hoy?" and sync all 8 spots (uses 3h cache whenever fresh)
   const handleOpenBestSpot = useCallback(() => {
+    setSpotMenuOpen(false);
     setBestSpotOpen(true);
     setIsLoadingBestSpots(true);
 
@@ -241,6 +288,25 @@ export function App() {
     setScrollTargetDay((prev) => ({ dayIndex, seq: (prev?.seq ?? 0) + 1 }));
   };
 
+  const handleScrollToTop = () => {
+    setSpotMenuOpen(false);
+    setDrawerOpen(false);
+    setBestSpotOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleSpotsFromNav = () => {
+    setDrawerOpen(false);
+    setBestSpotOpen(false);
+    setSpotMenuOpen((open) => !open);
+  };
+
+  const handleOpenSettingsFromNav = () => {
+    setSpotMenuOpen(false);
+    setBestSpotOpen(false);
+    setDrawerOpen(true);
+  };
+
   const activeDay = forecast.days[activeDayIndex] ?? forecast.days[0];
   const activeDayStatus = dayStatuses[activeDayIndex] ?? 'amber';
   const activeTl = getTrafficLightStyles(activeDayStatus);
@@ -281,17 +347,58 @@ export function App() {
         ? 'Caché offline · 16d'
         : 'Estimación offline · 16d';
 
+  const isForecastNavActive = !spotMenuOpen && !drawerOpen && !bestSpotOpen;
+  const showActiveBgImage = !failedBgSrcs[activeBgSrc];
+  const showPreviousBgImage =
+    Boolean(previousBgSrc) &&
+    previousBgSrc !== activeBgSrc &&
+    !failedBgSrcs[previousBgSrc!] &&
+    showActiveBgImage;
+
   return (
-    <div className="min-h-screen bg-[#070B16]">
-      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-slate-800/70 bg-[#0B1120] shadow-2xl shadow-black/70">
-        {/* 1. Sticky Compact Header */}
+    <div className="relative isolate min-h-screen">
+      {/* Dynamic Port Background Layer (with smooth transition + clean dark fallback) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#070E1A]"
+      >
+        <div className="relative mx-auto h-full w-full max-w-md overflow-hidden">
+          {showPreviousBgImage && (
+            <img
+              src={previousBgSrc!}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover object-top"
+            />
+          )}
+          {showActiveBgImage && (
+            <img
+              key={activeBgSrc}
+              ref={handleBgRef}
+              src={activeBgSrc}
+              alt=""
+              loading="eager"
+              decoding="async"
+              onLoad={handleBgLoad}
+              onError={handleBgError}
+              className={`absolute inset-0 h-full w-full object-cover object-top transition-opacity duration-500 ${
+                loadedBgSrcs[activeBgSrc] ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-b from-[#070E1A]/45 via-[#070E1A]/82 to-[#070E1A]" />
+        </div>
+      </div>
+
+      <div className="relative mx-auto flex min-h-screen max-w-md flex-col border-x border-white/10 bg-transparent pb-24 shadow-2xl shadow-black/70">
+        {/* 1. Sticky Glass Header */}
         <Header
           spots={SPOTS}
           selectedSpot={forecast.spot}
           onSelectSpot={handleSelectSpot}
           activeProfile={profileConfig.activeProfile}
           onOpenProfileDrawer={() => setDrawerOpen(true)}
-          onOpenBestSpot={handleOpenBestSpot}
+          dropdownOpen={spotMenuOpen}
+          onDropdownOpenChange={setSpotMenuOpen}
           fetchedAt={forecast.fetchedAt}
           nowTick={nowTick}
           dataSource={forecast.source}
@@ -310,9 +417,9 @@ export function App() {
           onSelectDay={handleSelectDay}
         />
 
-        {/* 3. Unified Selected-Day Hero Card (Date + Sea Verdict + Weather + Live Buoy + Neutral Reliability) */}
-        <section aria-label="Resumen del día seleccionado" className="bg-[#0B1120] px-3 pb-2.5 pt-2">
-          <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#131C31] shadow-lg shadow-black/25">
+        {/* 3. Unified Selected-Day Glass Hero Card */}
+        <section aria-label="Resumen del día seleccionado" className="px-3 pb-2.5 pt-2">
+          <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#0B1120]/65 shadow-lg shadow-black/30 backdrop-blur-md">
             {/* Subtle top sea-state accent hairline */}
             <span className={`absolute inset-x-0 top-0 h-[2.5px] ${activeTl.bar}`} />
 
@@ -333,11 +440,11 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setReliabilityOpen(true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-700/60 bg-[#1E293B]/80 px-2 py-1 text-slate-200 transition-colors hover:border-slate-500/80 hover:bg-[#1E293B] active:scale-[0.97]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-[#070E1A]/55 px-2 py-1 text-slate-200 transition-colors hover:border-white/30 hover:bg-[#0B1120]/80 active:scale-[0.97]"
                   aria-label={`Ver detalle de ${activeRel.label}`}
                 >
                   <ReliabilitySignalBars level={activeDay.reliability} size="xs" />
-                  <span className="tnum text-[10.5px] font-semibold leading-none text-slate-200">
+                  <span className="tnum text-[10.5px] font-semibold leading-none text-slate-100">
                     {hasConfidenceScore
                       ? `${Math.round(activeDay.confidenceScore!)}%`
                       : getShortReliabilityLabel(activeDay.reliability)}
@@ -350,7 +457,7 @@ export function App() {
               <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                 {hasDayWeather ? (
                   <div className="flex min-w-0 items-center gap-2 text-[11.5px]">
-                    <span className="inline-flex items-center gap-1.5 text-slate-200">
+                    <span className="inline-flex items-center gap-1.5 text-slate-100">
                       <WeatherIcon
                         code={activeDay.weatherCode}
                         isNight={false}
@@ -364,7 +471,7 @@ export function App() {
                     </span>
 
                     {hasDayTemp && (
-                      <span className="tnum shrink-0 font-bold text-slate-100">
+                      <span className="tnum shrink-0 font-bold text-slate-50">
                         {hasDayTempMin && hasDayTempMax
                           ? `${Math.round(activeDay.tempMin!)}° / ${Math.round(activeDay.tempMax!)}°C`
                           : `${Math.round((activeDay.tempMax ?? activeDay.tempMin)!)}°C`}
@@ -372,20 +479,20 @@ export function App() {
                     )}
 
                     {hasDayRain && (
-                      <span className="tnum inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-300">
+                      <span className="tnum inline-flex shrink-0 items-center gap-0.5 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-200">
                         <CloudRain className="h-3 w-3 text-sky-400" aria-hidden="true" />
                         {activeDay.precipitationSumMm!.toFixed(1)} mm
                       </span>
                     )}
                   </div>
                 ) : (
-                  <span className="text-[11px] font-medium text-slate-400">
+                  <span className="text-[11px] font-medium text-slate-300">
                     {forecast.spot.orientation} · Oleaje {activeDay.minWave.toFixed(1)}–
                     {activeDay.maxWave.toFixed(1)} m
                   </span>
                 )}
 
-                <span className="tnum shrink-0 rounded-md bg-[#0B1120]/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 ring-1 ring-slate-800/80">
+                <span className="tnum shrink-0 rounded-md border border-white/10 bg-[#070E1A]/55 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200">
                   Coef. {activeDay.tideCoeff}
                 </span>
               </div>
@@ -393,11 +500,11 @@ export function App() {
 
             {/* Integrated Live Buoy Strip (Day 0 only, hidden when stale or unavailable) */}
             {liveBuoy && (
-              <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 bg-[#0B1120]/45 px-3 py-1.5 text-[10.5px] text-slate-300">
+              <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-[#070E1A]/45 px-3 py-1.5 text-[10.5px] text-slate-300">
                 <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                   <Radio className="h-3 w-3 shrink-0 text-cyan-400" />
-                  <span className="truncate font-semibold text-slate-200">{buoyStationLabel}</span>
-                  <span className="tnum flex shrink-0 items-center gap-1.5 text-slate-300">
+                  <span className="truncate font-semibold text-slate-100">{buoyStationLabel}</span>
+                  <span className="tnum flex shrink-0 items-center gap-1.5 text-slate-200">
                     {isFiniteNum(liveBuoy.waveHeight) && (
                       <span>{liveBuoy.waveHeight.toFixed(1)} m</span>
                     )}
@@ -416,14 +523,14 @@ export function App() {
                     Calibrado
                   </span>
                 ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
                 )}
               </div>
             )}
           </div>
         </section>
 
-        {/* 4. Synchronized Hourly Table + Continuous SVG Tide Curve */}
+        {/* 4. Synchronized Hourly Glass Table + Continuous SVG Tide Curve */}
         <main className="flex-1">
           <ForecastTable
             spot={forecast.spot}
@@ -439,19 +546,76 @@ export function App() {
           />
         </main>
 
-        {/* Minimal Coastal Footer */}
-        <footer className="border-t border-slate-800/80 bg-[#0B1120] px-3 py-3 text-[10px] text-slate-400">
+        {/* Minimal Coastal Glass Footer */}
+        <footer className="border-t border-white/10 bg-[#0B1120]/55 px-3 py-3 text-[10px] text-slate-400 backdrop-blur-md">
           <div className="flex items-center justify-between gap-2">
             <span className="tnum shrink-0 font-medium text-slate-300">{forecast.spot.coords}</span>
-            <span className="truncate rounded-md bg-[#131C31] px-1.5 py-0.5 font-semibold text-sky-300 ring-1 ring-slate-800/80">
+            <span className="truncate rounded-md border border-white/10 bg-[#070E1A]/60 px-1.5 py-0.5 font-semibold text-sky-300">
               {sourceLabel}
             </span>
           </div>
-          <div className="mt-1 flex items-center justify-between gap-2 text-slate-500">
+          <div className="mt-1 flex items-center justify-between gap-2 text-slate-400">
             <span className="truncate">{tideFooterLabel} · Flechas en dirección de avance</span>
             <span className="tnum shrink-0">Act. {forecast.generatedAt}</span>
           </div>
         </footer>
+
+        {/* Native-Style Fixed Bottom Navigation Bar */}
+        <nav
+          aria-label="Navegación principal"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-white/10 bg-[#070E1A]/85 shadow-2xl shadow-black/80 backdrop-blur-xl"
+          style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+        >
+          <div className="mx-auto flex max-w-md items-center justify-between gap-1 px-2.5 pt-2">
+            <button
+              type="button"
+              onClick={handleScrollToTop}
+              className={`flex min-w-[54px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition-colors active:scale-95 ${
+                isForecastNavActive ? 'text-sky-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Waves className="h-4 w-4" />
+              <span className="text-[10px] font-semibold leading-none">Previsión</span>
+            </button>
+
+            <button
+              type="button"
+              data-spot-toggle="true"
+              onClick={handleToggleSpotsFromNav}
+              aria-expanded={spotMenuOpen}
+              className={`flex min-w-[50px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition-colors active:scale-95 ${
+                spotMenuOpen ? 'text-sky-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MapPin className="h-4 w-4" />
+              <span className="text-[10px] font-semibold leading-none">Spots</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenBestSpot}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-2 text-[11px] font-bold shadow-md transition-all active:scale-[0.97] ${
+                bestSpotOpen
+                  ? 'border-sky-300/70 bg-sky-500/30 text-white shadow-sky-900/60'
+                  : 'border-sky-400/40 bg-sky-500/20 text-sky-100 shadow-black/40 hover:border-sky-300/60 hover:bg-sky-500/25'
+              }`}
+            >
+              <Compass className="h-3.5 w-3.5 text-sky-300" />
+              <span>Mejor spot hoy</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenSettingsFromNav}
+              className={`flex min-w-[52px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition-colors active:scale-95 ${
+                drawerOpen ? 'text-sky-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span className="text-[10px] font-semibold leading-none">Ajustes</span>
+            </button>
+          </div>
+        </nav>
 
         {/* Profile & Thresholds Drawer */}
         <ThresholdDrawer

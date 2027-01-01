@@ -135,9 +135,9 @@ export function TideCurveSvg({
     >
       <defs>
         <linearGradient id="tideAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.30" />
-          <stop offset="65%" stopColor="#0284C7" stopOpacity="0.10" />
-          <stop offset="100%" stopColor="#0B1120" stopOpacity="0.02" />
+          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.32" />
+          <stop offset="65%" stopColor="#0284C7" stopOpacity="0.11" />
+          <stop offset="100%" stopColor="#070E1A" stopOpacity="0" />
         </linearGradient>
         <linearGradient id="tideStrokeGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#7DD3FC" />
@@ -155,10 +155,10 @@ export function TideCurveSvg({
             x2={totalWidth}
             y1={y}
             y2={y}
-            stroke="#1E293B"
+            stroke="rgba(255,255,255,0.12)"
             strokeWidth="1"
             strokeDasharray="3 4"
-            opacity="0.65"
+            opacity="0.7"
           />
         );
       })}
@@ -171,15 +171,15 @@ export function TideCurveSvg({
             x2={div.x}
             y1={0}
             y2={height}
-            stroke="#334155"
+            stroke="rgba(255,255,255,0.18)"
             strokeWidth="1"
-            opacity="0.7"
+            opacity="0.85"
           />
           {div.label && (
             <text
               x={div.x + 5}
               y={11}
-              fill="#64748B"
+              fill="#94A3B8"
               fontSize="8.5"
               fontWeight="700"
               style={{ fontVariantNumeric: 'tabular-nums' }}

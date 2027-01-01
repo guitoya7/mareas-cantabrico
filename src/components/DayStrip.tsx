@@ -37,15 +37,12 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
   }, [activeDayIndex]);
 
   return (
-    <section
-      aria-label="Resumen de 16 días"
-      className="border-b border-slate-800/70 bg-[#0B1120] py-2"
-    >
+    <section aria-label="Resumen de 16 días" className="py-2.5">
       <div className="mb-1.5 flex items-center justify-between gap-2 px-3">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-200/90 drop-shadow-xs">
           Ventanas 16 días
         </span>
-        <div className="flex items-center gap-2 text-[9.5px] font-medium text-slate-400">
+        <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#0B1120]/55 px-2 py-0.5 text-[9.5px] font-medium text-slate-300 backdrop-blur-sm">
           <span className="inline-flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             Buena
@@ -81,10 +78,10 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               type="button"
               onClick={() => onSelectDay(idx)}
               aria-pressed={isActive}
-              className={`group relative flex w-[88px] shrink-0 flex-col overflow-hidden rounded-xl border px-2 pb-2 pt-2.5 text-left transition-all active:scale-[0.97] ${
+              className={`group relative flex w-[88px] shrink-0 flex-col overflow-hidden rounded-xl border px-2 pb-2 pt-2.5 text-left shadow-lg shadow-black/25 transition-colors active:scale-[0.97] ${
                 isActive
                   ? tl.activeCard
-                  : 'border-slate-800/85 bg-[#131C31] hover:border-slate-700'
+                  : 'border-white/10 bg-[#0B1120]/65 backdrop-blur-md hover:border-white/25'
               }`}
             >
               {/* Top traffic-light indicator bar — strictly for sea state */}
@@ -94,7 +91,7 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               <div className="flex items-center justify-between gap-1">
                 <span
                   className={`tnum truncate text-[11px] font-bold leading-none ${
-                    isActive ? 'text-white' : 'text-slate-200'
+                    isActive ? 'text-white' : 'text-slate-100'
                   }`}
                 >
                   {day.shortLabel}
@@ -114,14 +111,10 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
 
               {/* Row 2: Sky Icon + Max Air Temp (hidden cleanly if unavailable) */}
               {hasWeatherInfo && (
-                <div className="mt-1.5 flex items-center justify-between gap-1 rounded-md bg-[#0B1120]/45 px-1.5 py-0.5">
-                  <WeatherIcon
-                    code={day.weatherCode}
-                    isNight={false}
-                    className="h-3.5 w-3.5"
-                  />
+                <div className="mt-1.5 flex items-center justify-between gap-1 rounded-md bg-[#070E1A]/45 px-1.5 py-0.5">
+                  <WeatherIcon code={day.weatherCode} isNight={false} className="h-3.5 w-3.5" />
                   {hasTempMax && (
-                    <span className="tnum text-[10.5px] font-semibold leading-none text-slate-200">
+                    <span className="tnum text-[10.5px] font-semibold leading-none text-slate-100">
                       {Math.round(day.tempMax!)}°
                     </span>
                   )}
@@ -132,19 +125,19 @@ export function DayStrip({ items, activeDayIndex, onSelectDay }: DayStripProps) 
               <div
                 className={`${hasWeatherInfo ? 'mt-1.5' : 'mt-2'} flex items-baseline justify-between gap-1`}
               >
-                <span className="text-[9px] font-semibold uppercase text-slate-500">Ola</span>
+                <span className="text-[9px] font-semibold uppercase text-slate-400">Ola</span>
                 <span className="tnum whitespace-nowrap text-[12px] font-extrabold leading-none text-sky-300">
                   {day.maxWave.toFixed(1)}
-                  <span className="ml-0.5 text-[8.5px] font-medium text-slate-400">m</span>
+                  <span className="ml-0.5 text-[8.5px] font-medium text-slate-300">m</span>
                 </span>
               </div>
 
               {/* Row 4: Max Wind with full km/h unit */}
               <div className="mt-1 flex items-baseline justify-between gap-1">
-                <span className="text-[9px] font-semibold uppercase text-slate-500">Vie</span>
+                <span className="text-[9px] font-semibold uppercase text-slate-400">Vie</span>
                 <span className="tnum whitespace-nowrap text-[11px] font-bold leading-none text-slate-100">
                   {Math.round(day.maxWind)}
-                  <span className="ml-0.5 text-[8px] font-medium text-slate-400">km/h</span>
+                  <span className="ml-0.5 text-[8px] font-medium text-slate-300">km/h</span>
                 </span>
               </div>
             </button>
