@@ -67,7 +67,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 4,
     tideScale: 1.04,
     seed: 53,
-    imagePosition: '50% 10%',
+    imagePosition: '50% 18%',
   },
   {
     id: 'ribadeo-catedrais',
@@ -84,6 +84,7 @@ const RAW_SPOTS: Array<Omit<Spot, 'backgroundImage'>> = [
     tideOffsetMin: 0,
     tideScale: 1.02,
     seed: 67,
+    imagePosition: '50% 20%',
   },
   {
     id: 'foz',
